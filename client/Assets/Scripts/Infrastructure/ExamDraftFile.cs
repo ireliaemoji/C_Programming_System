@@ -9,6 +9,7 @@ internal sealed class PendingExamAnswer
 {
     public long questionId;
     public int selectedOption;
+    public string answerText;
     public long revision;
 }
 

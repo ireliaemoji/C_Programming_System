@@ -110,12 +110,128 @@ public static class ExamUiPrefabBuilder
         BuildPublish(v);
         BuildSettings(v);
         BuildDialog(v, r, w, h);
+        BuildTypedQuestionControls(v);
         v.status = Label(r, "Status", "", phone ? 40 : 410, phone ? 1948 : 1356, phone ? 1000 : 2070, 48, phone ? 28 : 26, UiTheme.TextMuted);
         for (var i = 0; i < v.pages.Length; i++) v.pages[i].SetActive(i == (int)UiPage.StudentHome);
         return v;
     }
 
     private static Transform Page(UiLayoutView v, UiPage page) => v.pages[(int)page].transform;
+
+    public static void UpdateLoginCards()
+    {
+        white = Art("ui_panel_white", 64);
+        primary = Art("ui_button_primary", 48);
+        secondary = Art("ui_button_secondary", 48);
+        logo = Art("ui_logo_c");
+        var path = Folder + "/UiRoot.prefab";
+        var root = PrefabUtility.LoadPrefabContents(path);
+        try
+        {
+            foreach (var view in root.GetComponentsInChildren<UiLayoutView>(true))
+            {
+                phone = view.name == "Mobile";
+                var page = Page(view, UiPage.Login);
+                foreach (var childName in new[] { "LoginCard", "AccountCard" })
+                {
+                    var child = page.Find(childName);
+                    if (child != null) Object.DestroyImmediate(child.gameObject);
+                }
+                BuildLogin(view);
+            }
+            PrefabUtility.SaveAsPrefabAsset(root, path);
+        }
+        finally { PrefabUtility.UnloadPrefabContents(root); }
+    }
+
+    public static void UpdateTypedQuestionControls()
+    {
+        white = Art("ui_panel_white", 64);
+        primary = Art("ui_button_primary", 48);
+        secondary = Art("ui_button_secondary", 48);
+        var path = Folder + "/UiRoot.prefab";
+        var root = PrefabUtility.LoadPrefabContents(path);
+        try
+        {
+            foreach (var view in root.GetComponentsInChildren<UiLayoutView>(true))
+            {
+                phone = view.name == "Mobile";
+                pageWidth = phone ? 1000 : 2070;
+                RemoveControl(view.examAnswerText ? view.examAnswerText.transform.parent.gameObject : null);
+                RemoveControl(view.openQuestionEditor ? view.openQuestionEditor.gameObject : null);
+                RemoveControl(view.questionEditor);
+                RemoveControl(view.gradeEditor);
+                BuildTypedQuestionControls(view);
+            }
+            PrefabUtility.SaveAsPrefabAsset(root, path);
+        }
+        finally { PrefabUtility.UnloadPrefabContents(root); }
+    }
+
+    private static void RemoveControl(GameObject control)
+    {
+        if (control) Object.DestroyImmediate(control);
+    }
+
+    private static void BuildTypedQuestionControls(UiLayoutView v)
+    {
+        var question = v.questionStem.transform.parent;
+        v.examAnswerText = LongField(question, "ExamAnswerText", "作答", 42, 250, (phone ? 1000 : 1610) - 84, phone ? 720 : 440, 16384);
+        v.examAnswerText.transform.parent.gameObject.SetActive(false);
+
+        var p = Page(v, UiPage.Questions);
+        v.openQuestionEditor = Button(p, "OpenQuestionEditor", "新建填空或程序题", phone ? 520 : 1540, 0, phone ? 480 : 530, 96, primary);
+        var editor = Panel(p, "QuestionEditor", white, 0, 0, pageWidth, phone ? 1660 : 1120);
+        editor.GetComponent<Image>().raycastTarget = true;
+        v.questionEditor = editor.gameObject;
+        var width = pageWidth - 80;
+        v.questionEditorTitle = Label(editor, "EditorTitle", "新建填空题", 40, 24, width, 70, 42);
+        var half = (width - 24) / 2;
+        v.chooseBlank = Button(editor, "FillBlank", "填空题", 40, 100, half, 80, secondary);
+        v.chooseProgram = Button(editor, "Program", "程序设计题", 40 + half + 24, 100, half, 80, secondary);
+        v.questionEditStem = LongField(editor, "Stem", "题干", 40, 195, width, phone ? 310 : 228, 4000);
+        var pointsY = phone ? 525 : 428;
+        v.questionEditPoints = Field(editor, "Points", "分值", "1", 40, pointsY, half);
+        v.questionEditPoints.contentType = InputField.ContentType.IntegerNumber;
+        var definitionY = phone ? 700 : 590;
+        v.questionEditAnswers = LongField(editor, "Accept", "可接受答案，每行一项", 40, definitionY, width, phone ? 500 : 340, 5010);
+        var caseEditor = Box(editor, "ProgramCases", 40, definitionY, width, phone ? 770 : 395);
+        v.programCaseEditor = caseEditor.gameObject;
+        v.caseCounter = Label(caseEditor, "CaseCount", "用例 1 / 1", 0, 0, width / 3, 68, Body);
+        var actionW = (width - width / 3 - 24) / 4;
+        v.previousCase = Button(caseEditor, "Previous", "上一个", width / 3, 0, actionW, 70, secondary);
+        v.nextCase = Button(caseEditor, "Next", "下一个", width / 3 + actionW + 8, 0, actionW, 70, secondary);
+        v.addCase = Button(caseEditor, "Add", "添加", width / 3 + 2 * (actionW + 8), 0, actionW, 70, secondary);
+        v.removeCase = Button(caseEditor, "Delete", "删除", width / 3 + 3 * (actionW + 8), 0, actionW, 70, secondary);
+        v.testInput = LongField(caseEditor, "TestInput", "标准输入", 0, 78, phone ? width : half, phone ? 298 : 294, 2048);
+        v.testOutput = LongField(caseEditor, "TestOutput", "预期标准输出", phone ? 0 : half + 24, phone ? 405 : 78, phone ? width : half, phone ? 298 : 294, 2048);
+        v.saveQuestion = Button(editor, "Save", "保存题目", 40, phone ? 1510 : 1007, half, 92, primary);
+        v.closeQuestionEditor = Button(editor, "Back", "返回题库", 40 + half + 24, phone ? 1510 : 1007, half, 92, secondary);
+        v.questionEditor.SetActive(false);
+
+        var exams = Page(v, UiPage.Exams);
+        var grade = Panel(exams, "GradeEditor", white, 0, 120, pageWidth, phone ? 1020 : 900);
+        grade.GetComponent<Image>().raycastTarget = true;
+        v.gradeEditor = grade.gameObject;
+        v.gradeHint = Label(grade, "Title", "人工批改", 40, 30, width, 86, 40);
+        v.gradePoints = Field(grade, "Points", "分值", "", 40, 130, half);
+        v.gradePoints.contentType = InputField.ContentType.IntegerNumber;
+        v.gradeFeedback = LongField(grade, "Feedback", "评语（随成绩开放）", 40, 310, width, phone ? 500 : 400, 1000);
+        v.saveGrade = Button(grade, "SaveGrade", "保存批改", 40, phone ? 870 : 760, half, 96, primary);
+        v.closeGradeEditor = Button(grade, "Back", "返回", 40 + half + 24, phone ? 870 : 760, half, 96, secondary);
+        v.gradeEditor.SetActive(false);
+    }
+
+    private static InputField LongField(Transform parent, string name, string caption, float x, float y, float width, float height, int limit)
+    {
+        var input = Field(parent, name, caption, "", x, y, width);
+        var rect = (RectTransform)input.transform;
+        rect.sizeDelta = new Vector2(width, height - 54);
+        input.textComponent.rectTransform.sizeDelta = new Vector2(width - 48, height - 74);
+        input.lineType = InputField.LineType.MultiLineNewline;
+        input.characterLimit = limit;
+        return input;
+    }
 
     private static void BuildLogin(UiLayoutView v)
     {
@@ -126,8 +242,27 @@ public static class ExamUiPrefabBuilder
         Label(card, "Hint", "登录后进入学生学习中心或教师工作台", 90, 380, phone ? 820 : 940, 70, Body, UiTheme.TextMuted);
         v.username = Field(card, "Username", "用户名", "student", 90, 500, phone ? 820 : 940, false);
         v.password = Field(card, "Password", "密码", "student123", 90, 660, phone ? 820 : 940, true);
-        v.login = Button(card, "Login", "登录", 90, phone ? 860 : 810, phone ? 820 : 440, 100, primary);
-        v.register = Button(card, "Register", "注册学生账号", phone ? 90 : 590, phone ? 1000 : 810, phone ? 820 : 440, 100, secondary);
+        v.login = Button(card, "Login", "登录", 90, phone ? 860 : 810, phone ? 820 : 340, 100, primary);
+        v.register = Button(card, "Register", "注册学生账号", phone ? 90 : 472, phone ? 1000 : 810, phone ? 820 : 285, 100, secondary);
+        v.forgotPassword = Button(card, "ForgotPassword", "找回密码", phone ? 90 : 790, phone ? 1130 : 810, phone ? 820 : 240, 100, secondary);
+        v.loginCard = card.gameObject;
+
+        var account = Panel(p, "AccountCard", white, phone ? 0 : 310, phone ? 130 : 50, phone ? 1000 : 1120, phone ? 1260 : 1040);
+        var width = phone ? 820 : 940;
+        v.accountTitle = Label(account, "Title", "注册学生账号", 90, 65, width, 95, phone ? 58 : 50);
+        v.accountUsername = Field(account, "AccountUsername", "用户名", "", 90, 200, width);
+        v.accountEmail = Field(account, "Email", "邮箱", "", 90, 350, width);
+        v.accountPassword = Field(account, "AccountPassword", "密码", "", 90, 500, width, true);
+        v.accountCode = Field(account, "Code", "6 位数字验证码", "", 90, 650, width);
+        v.accountCode.characterLimit = 6;
+        v.accountCode.contentType = InputField.ContentType.IntegerNumber;
+        v.accountSendCode = Button(account, "SendCode", "发送验证码", 90, 815, phone ? 375 : 440, 100, secondary);
+        v.accountConfirm = Button(account, "Confirm", "确认", phone ? 510 : 590, 815, phone ? 400 : 440, 100, primary);
+        v.accountBack = Button(account, "Back", "返回登录", 90, 930, width, 82, secondary);
+        v.accountSendLabel = v.accountSendCode.GetComponentInChildren<Text>();
+        v.accountConfirmLabel = v.accountConfirm.GetComponentInChildren<Text>();
+        v.accountCard = account.gameObject;
+        v.accountCard.SetActive(false);
     }
 
     private static void BuildStudent(UiLayoutView v)

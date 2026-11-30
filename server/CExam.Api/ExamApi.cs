@@ -1,13 +1,21 @@
+using Microsoft.AspNetCore.Identity;
 using MySqlConnector;
 
-public sealed class ExamStore
+public sealed partial class ExamStore
 {
-    private const string DemoPassword = "student123";
     private readonly string connectionString;
     private readonly SemaphoreSlim schemaLock = new(1, 1);
     private bool schemaReady;
 
-    public ExamStore(string connectionString) => this.connectionString = connectionString;
+    private readonly IPasswordHasher<UserRecord> passwords;
+    private readonly bool seedDemoAccounts;
+
+    public ExamStore(string connectionString, IPasswordHasher<UserRecord> passwords, bool seedDemoAccounts)
+    {
+        this.connectionString = connectionString;
+        this.passwords = passwords;
+        this.seedDemoAccounts = seedDemoAccounts;
+    }
 
     public async Task EnsureSchemaAsync(CancellationToken cancellationToken)
     {
@@ -166,15 +174,11 @@ public sealed class ExamStore
                     CONSTRAINT fk_grade_override_question FOREIGN KEY (question_id) REFERENCES questions(id)
                 )
                 """, cancellationToken);
-            await using (var command = new MySqlCommand("INSERT IGNORE INTO app_users(username, password_hash, role) VALUES ('student', @hash, 'Student')", connection))
+            await ApplyVersionedMigrationsAsync(connection, cancellationToken);
+            if (seedDemoAccounts)
             {
-                command.Parameters.AddWithValue("@hash", Passwords.Hash(DemoPassword));
-                await command.ExecuteNonQueryAsync(cancellationToken);
-            }
-            await using (var command = new MySqlCommand("INSERT IGNORE INTO app_users(username, password_hash, role) VALUES ('teacher', @hash, 'Teacher')", connection))
-            {
-                command.Parameters.AddWithValue("@hash", Passwords.Hash("teacher123"));
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                await SeedAccountAsync(connection, "student", "student123", "Student", cancellationToken);
+                await SeedAccountAsync(connection, "teacher", "teacher123", "Teacher", cancellationToken);
             }
             await ExecuteAsync(connection, """
                 INSERT IGNORE INTO questions(id, owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility) VALUES
@@ -187,28 +191,67 @@ public sealed class ExamStore
         finally { schemaLock.Release(); }
     }
 
-    public async Task<long?> RegisterAsync(string username, string password, CancellationToken cancellationToken)
+    private async Task SeedAccountAsync(MySqlConnection connection, string name, string password, string role, CancellationToken ct)
     {
-        await EnsureSchemaAsync(cancellationToken);
-        await using var connection = new MySqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("INSERT INTO app_users(username, password_hash, role) VALUES (@username, @hash, 'Student'); SELECT LAST_INSERT_ID();", connection);
-        command.Parameters.AddWithValue("@username", username);
-        command.Parameters.AddWithValue("@hash", Passwords.Hash(password));
-        try { return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)); }
-        catch (MySqlException exception) when (exception.Number == 1062) { return null; }
+        using var command = new MySqlCommand("""
+            INSERT IGNORE INTO app_users(username, password_hash, role) VALUES (@name, @hash, @role)
+            """, connection);
+        command.Parameters.AddWithValue("@name", name);
+        command.Parameters.AddWithValue("@hash", passwords.HashPassword(new UserRecord(0, name, "", role), password));
+        command.Parameters.AddWithValue("@role", role);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<UserRecord?> FindUserAsync(string username, CancellationToken cancellationToken)
+    private static async Task ApplyVersionedMigrationsAsync(MySqlConnection connection, CancellationToken ct)
     {
-        await EnsureSchemaAsync(cancellationToken);
-        await using var connection = new MySqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT id, username, password_hash, role FROM app_users WHERE username = @username LIMIT 1", connection);
-        command.Parameters.AddWithValue("@username", username);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken)) return null;
-        return new UserRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3));
+        const string lockName = "CONCAT('cexam:accounts:', LEFT(SHA2(DATABASE(),256), 40))";
+        using var acquire = new MySqlCommand($"SELECT GET_LOCK({lockName}, 15)", connection);
+        if (Convert.ToInt32(await acquire.ExecuteScalarAsync(ct)) != 1)
+            throw new InvalidOperationException("Could not acquire the database migration lock.");
+
+        try
+        {
+            await ExecuteAsync(connection, """
+                CREATE TABLE IF NOT EXISTS schema_migrations (version INT NOT NULL PRIMARY KEY)
+                """, ct);
+            await ApplyMigrationAsync(connection, 2, "002_accounts.sql", ct);
+            await ApplyMigrationAsync(connection, 3, "003_exam_question_types.sql", ct);
+        }
+        finally
+        {
+            await ExecuteAsync(connection, $"DO RELEASE_LOCK({lockName})", CancellationToken.None);
+        }
+    }
+
+    private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
+    {
+        using var check = new MySqlCommand("SELECT version FROM schema_migrations WHERE version=@version", connection);
+        check.Parameters.AddWithValue("@version", version);
+        if (await check.ExecuteScalarAsync(ct) is not null) return;
+
+        if (version == 3) await AddTypedQuestionColumnsAsync(connection, ct);
+        using var stream = typeof(ExamStore).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
+            ?? throw new InvalidOperationException($"Database migration {version} is missing.");
+        using var reader = new StreamReader(stream);
+        await ExecuteAsync(connection, await reader.ReadToEndAsync(ct), ct);
+        using var mark = new MySqlCommand("INSERT INTO schema_migrations(version) VALUES (@version)", connection);
+        mark.Parameters.AddWithValue("@version", version);
+        await mark.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task AddTypedQuestionColumnsAsync(MySqlConnection connection, CancellationToken ct)
+    {
+        foreach (var table in new[] { "questions", "exam_questions" })
+        {
+            await EnsureColumnAsync(connection, table, "question_type", "VARCHAR(16) NOT NULL DEFAULT 'SingleChoice'", ct);
+            await EnsureColumnAsync(connection, table, "definition", "JSON NULL", ct);
+        }
+        await EnsureColumnAsync(connection, "exam_answers", "answer_text", "MEDIUMTEXT NULL", ct);
+        await EnsureColumnAsync(connection, "exam_answers", "judge_status", "VARCHAR(24) NULL", ct);
+        await EnsureColumnAsync(connection, "exam_answers", "judge_results", "JSON NULL", ct);
+        await EnsureColumnAsync(connection, "exam_answers", "judge_lease", "CHAR(32) NULL", ct);
+        await EnsureColumnAsync(connection, "exam_answers", "judge_lease_until", "DATETIME(6) NULL", ct);
+        await EnsureColumnAsync(connection, "exam_grade_overrides", "feedback", "VARCHAR(1000) NULL", ct);
     }
 
     public async Task<IReadOnlyList<QuestionRecord>> GetQuestionsAsync(CancellationToken cancellationToken)
@@ -217,7 +260,7 @@ public sealed class ExamStore
         var result = new List<QuestionRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT id, stem, option_a, option_b, option_c, option_d FROM questions WHERE is_published = TRUE AND visibility = 'PublicPractice' ORDER BY id", connection);
+        await using var command = new MySqlCommand("SELECT id, stem, option_a, option_b, option_c, option_d FROM questions WHERE is_published = TRUE AND visibility = 'PublicPractice' AND question_type='SingleChoice' ORDER BY id", connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             result.Add(new QuestionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5)));
@@ -249,11 +292,11 @@ public sealed class ExamStore
         var result = new List<TeacherQuestionRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points FROM questions WHERE owner_id=@owner OR owner_id IS NULL ORDER BY id", connection);
+        await using var command = new MySqlCommand("SELECT id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition, owner_id=@owner FROM questions WHERE owner_id=@owner OR owner_id IS NULL ORDER BY id", connection);
         command.Parameters.AddWithValue("@owner", ownerId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            result.Add(new TeacherQuestionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetInt32(6), reader.GetBoolean(7), reader.GetString(8), reader.GetInt32(9)));
+            result.Add(new TeacherQuestionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetInt32(6), reader.GetBoolean(7), reader.GetString(8), reader.GetInt32(9), reader.GetString(10), ReadJson<QuestionDefinition>(reader, 11), !reader.IsDBNull(12) && reader.GetBoolean(12)));
         return result;
     }
 
@@ -262,7 +305,7 @@ public sealed class ExamStore
         await EnsureSchemaAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1)); SELECT LAST_INSERT_ID();", connection);
+        await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition); SELECT LAST_INSERT_ID();", connection);
         command.Parameters.AddWithValue("@owner", ownerId);
         AddQuestionParameters(command, input);
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
@@ -278,7 +321,7 @@ public sealed class ExamStore
         {
             foreach (var input in inputs)
             {
-                await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1))", connection, transaction);
+                await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition)", connection, transaction);
                 command.Parameters.AddWithValue("@owner", ownerId); AddQuestionParameters(command, input);
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
@@ -292,7 +335,7 @@ public sealed class ExamStore
         await EnsureSchemaAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("UPDATE questions SET stem=@stem, option_a=@a, option_b=@b, option_c=@c, option_d=@d, correct_option=@correct, is_published=@published, visibility=@visibility, points=COALESCE(@points,points) WHERE id=@id AND owner_id=@owner", connection);
+        await using var command = new MySqlCommand("UPDATE questions SET stem=@stem, option_a=@a, option_b=@b, option_c=@c, option_d=@d, correct_option=@correct, is_published=@published, visibility=@visibility, points=COALESCE(@points,points), question_type=@type, definition=@definition WHERE id=@id AND owner_id=@owner", connection);
         command.Parameters.AddWithValue("@id", id);
         command.Parameters.AddWithValue("@owner", ownerId);
         AddQuestionParameters(command, input);
@@ -331,7 +374,7 @@ public sealed class ExamStore
             var examId = Convert.ToInt64(await create.ExecuteScalarAsync(cancellationToken));
             for (var index = 0; index < request.QuestionIds.Count; index++)
             {
-                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option) SELECT @exam, id, @order, points, stem, option_a, option_b, option_c, option_d, correct_option FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
+                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition) SELECT @exam, id, @order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
                 add.Parameters.AddWithValue("@exam", examId);
                 add.Parameters.AddWithValue("@teacher", teacherId);
                 add.Parameters.AddWithValue("@question", request.QuestionIds[index]);
@@ -393,13 +436,13 @@ public sealed class ExamStore
         return result;
     }
 
-    public async Task<GradeAnswerResult?> GradeTeacherAnswerAsync(long teacherId, long attemptId, long questionId, int points, CancellationToken cancellationToken)
+    public async Task<GradeAnswerResult?> GradeTeacherAnswerAsync(long teacherId, long attemptId, long questionId, int points, string? feedback, CancellationToken cancellationToken)
     {
         await EnsureSchemaAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question WHERE a.id=@attempt AND e.created_by=@teacher FOR UPDATE", connection, transaction);
+        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published, eq.question_type, ans.judge_status FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id WHERE a.id=@attempt AND e.created_by=@teacher FOR UPDATE", connection, transaction);
         lookup.Parameters.AddWithValue("@question", questionId);
         lookup.Parameters.AddWithValue("@attempt", attemptId);
         lookup.Parameters.AddWithValue("@teacher", teacherId);
@@ -408,27 +451,23 @@ public sealed class ExamStore
         var maxPoints = reader.GetInt32(0);
         var status = reader.GetString(1);
         var gradesPublished = reader.GetBoolean(2);
+        var questionType = reader.GetString(3);
+        var judgeStatus = NullableText(reader, 4);
         await reader.DisposeAsync();
         if (!string.Equals(status, "Submitted", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("只能批改已交卷答卷。");
         if (gradesPublished) throw new ArgumentException("成绩发布后不能继续批改。");
         if (points < 0 || points > maxPoints) throw new ArgumentException($"分值必须在 0 到 {maxPoints} 之间。");
-        if (points != 0 && points != maxPoints) throw new ArgumentException("当前单选题只允许 0 分或满分。");
-        await using var updateAnswer = new MySqlCommand("INSERT INTO exam_grade_overrides(attempt_id, question_id, points) VALUES (@attempt,@question,@points) ON DUPLICATE KEY UPDATE points=@points", connection, transaction);
+        if (judgeStatus == "Pending") throw new ArgumentException("程序正在评测，请刷新后再批改。");
+        if (feedback?.Length > ExamQuestionTypes.MaxFeedbackCharacters) throw new ArgumentException("评语不能超过 1000 字。");
+        if (questionType == ExamQuestionTypes.SingleChoice && points != 0 && points != maxPoints) throw new ArgumentException("当前单选题只允许 0 分或满分。");
+        await using var updateAnswer = new MySqlCommand("INSERT INTO exam_grade_overrides(attempt_id, question_id, points, feedback) VALUES (@attempt,@question,@points,@feedback) ON DUPLICATE KEY UPDATE points=@points, feedback=@feedback; INSERT INTO exam_grade_history(attempt_id,question_id,teacher_id,points,feedback) VALUES (@attempt,@question,@teacher,@points,@feedback)", connection, transaction);
         updateAnswer.Parameters.AddWithValue("@points", points);
+        updateAnswer.Parameters.AddWithValue("@feedback", feedback?.Trim() ?? "");
+        updateAnswer.Parameters.AddWithValue("@teacher", teacherId);
         updateAnswer.Parameters.AddWithValue("@attempt", attemptId);
         updateAnswer.Parameters.AddWithValue("@question", questionId);
         await updateAnswer.ExecuteNonQueryAsync(cancellationToken);
-        await using var updateAttempt = new MySqlCommand("""
-            UPDATE exam_attempts t SET total_score=(
-                SELECT COALESCE(SUM(COALESCE(g.points, a.points, 0)),0)
-                FROM exam_questions eq
-                LEFT JOIN exam_answers a ON a.attempt_id=@attempt AND a.question_id=eq.question_id
-                LEFT JOIN exam_grade_overrides g ON g.attempt_id=@attempt AND g.question_id=eq.question_id
-                WHERE eq.exam_id=t.exam_id
-            ) WHERE t.id=@attempt
-            """, connection, transaction);
-        updateAttempt.Parameters.AddWithValue("@attempt", attemptId);
-        await updateAttempt.ExecuteNonQueryAsync(cancellationToken);
+        await RefreshAttemptScoreAsync(connection, transaction, attemptId, cancellationToken);
         await using var readScore = new MySqlCommand("SELECT COALESCE(total_score,0) FROM exam_attempts WHERE id=@attempt", connection, transaction);
         readScore.Parameters.AddWithValue("@attempt", attemptId);
         var totalScore = Convert.ToInt32(await readScore.ExecuteScalarAsync(cancellationToken));
@@ -445,6 +484,10 @@ public sealed class ExamStore
             UPDATE exams SET grades_published=TRUE
             WHERE id=@exam AND created_by=@teacher AND end_at <= UTC_TIMESTAMP(6)
               AND NOT EXISTS (SELECT 1 FROM exam_attempts a WHERE a.exam_id=@exam AND a.status='InProgress')
+              AND NOT EXISTS (
+                  SELECT 1 FROM exam_attempts t JOIN exam_answers a ON a.attempt_id=t.id
+                  LEFT JOIN exam_grade_overrides g ON g.attempt_id=t.id AND g.question_id=a.question_id
+                  WHERE t.exam_id=@exam AND (a.judge_status='Pending' OR (a.judge_status='SystemError' AND g.attempt_id IS NULL)))
             """, connection);
         update.Parameters.AddWithValue("@exam", examId);
         update.Parameters.AddWithValue("@teacher", teacherId);
@@ -478,13 +521,19 @@ public sealed class ExamStore
         var result = new List<TeacherAttemptRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at, COUNT(DISTINCT ans.question_id), COUNT(DISTINCT eq.question_id) FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN app_users u ON u.id=a.user_id JOIN exam_questions eq ON eq.exam_id=a.exam_id LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id WHERE e.id=@exam AND e.created_by=@teacher GROUP BY a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at ORDER BY a.submitted_at IS NULL, a.submitted_at DESC, a.id DESC", connection);
+        await using var command = new MySqlCommand("""
+            SELECT a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at, COUNT(DISTINCT CASE WHEN ans.selected_option>0 OR ans.answer_text IS NOT NULL THEN ans.question_id END), COUNT(DISTINCT eq.question_id),
+            EXISTS (SELECT 1 FROM exam_answers pa
+                    LEFT JOIN exam_grade_overrides pg ON pg.attempt_id=pa.attempt_id AND pg.question_id=pa.question_id
+                    WHERE pa.attempt_id=a.id AND (pa.judge_status='Pending' OR (pa.judge_status='SystemError' AND pg.attempt_id IS NULL)))
+            FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN app_users u ON u.id=a.user_id JOIN exam_questions eq ON eq.exam_id=a.exam_id LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id WHERE e.id=@exam AND e.created_by=@teacher GROUP BY a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at ORDER BY a.submitted_at IS NULL, a.submitted_at DESC, a.id DESC
+            """, connection);
         command.Parameters.AddWithValue("@exam", examId);
         command.Parameters.AddWithValue("@teacher", teacherId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            result.Add(new TeacherAttemptRecord(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetInt32(6), reader.GetInt32(7)));
+            result.Add(new TeacherAttemptRecord(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetInt32(6), reader.GetInt32(7), reader.GetBoolean(8)));
         }
         return result;
     }
@@ -498,7 +547,8 @@ public sealed class ExamStore
         await using var command = new MySqlCommand("""
             SELECT eq.question_id, eq.sort_order, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d,
                    COALESCE(a.selected_option,0), eq.correct_option, COALESCE(g.points,a.points,0),
-                   eq.points, g.attempt_id IS NOT NULL
+                   eq.points, g.attempt_id IS NOT NULL, eq.question_type, a.answer_text, a.points,
+                   g.feedback, a.judge_status, a.judge_results, eq.definition
             FROM exam_attempts t
             JOIN exams e ON e.id=t.exam_id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id
@@ -517,7 +567,11 @@ public sealed class ExamStore
         {
             result.Add(new ReviewAnswerRecord(reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2),
                 reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6),
-                reader.GetInt32(7), reader.GetInt32(8), reader.GetInt32(9), reader.GetInt32(10), reader.GetBoolean(11)));
+                reader.GetInt32(7), reader.GetInt32(8), reader.GetInt32(9), reader.GetInt32(10), reader.GetBoolean(11), reader.GetString(12), NullableText(reader, 13),
+                NullableText(reader, 16) is "Pending" or "SystemError" || reader.IsDBNull(14) ? null : reader.GetInt32(14),
+                NullableText(reader, 15), NullableText(reader, 16),
+                ReadJson<ProgramCaseResult[]>(reader, 17),
+                reader.GetString(12) == ExamQuestionTypes.FillBlank ? ReadJson<QuestionDefinition>(reader, 18)?.AcceptedAnswers : null));
         }
         return result.Count == 0 ? null : result;
     }
@@ -577,11 +631,11 @@ public sealed class ExamStore
         var result = new List<AttemptQuestionRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0) FROM exam_attempts t JOIN exams e ON e.id=t.exam_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
+        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0), eq.question_type, a.answer_text FROM exam_attempts t JOIN exams e ON e.id=t.exam_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
         command.Parameters.AddWithValue("@attempt", attemptId);
         command.Parameters.AddWithValue("@user", userId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) result.Add(new AttemptQuestionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetInt32(6), reader.GetInt64(7)));
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new AttemptQuestionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetInt32(6), reader.GetInt64(7), reader.GetString(8), NullableText(reader, 9)));
         return result.Count == 0 ? null : result;
     }
 
@@ -592,7 +646,7 @@ public sealed class ExamStore
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var lookup = new MySqlCommand("""
-            SELECT eq.correct_option, eq.points, e.start_at, e.end_at, a.selected_option, COALESCE(a.revision,0)
+            SELECT eq.correct_option, eq.points, e.start_at, e.end_at, a.selected_option, COALESCE(a.revision,0), eq.question_type, eq.definition, a.answer_text
             FROM exam_attempts t
             JOIN exams e ON e.id=t.exam_id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id AND eq.question_id=@question
@@ -605,29 +659,40 @@ public sealed class ExamStore
         lookup.Parameters.AddWithValue("@user", userId);
         await using var reader = await lookup.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return ExamAnswerSave.Unavailable;
-        var correct = reader.GetInt32(0) == request.SelectedOption;
-        var points = correct ? reader.GetInt32(1) : 0;
+        var correctOption = reader.GetInt32(0);
+        var maximum = reader.GetInt32(1);
         DateTime? start = reader.IsDBNull(2) ? null : reader.GetDateTime(2);
         DateTime? end = reader.IsDBNull(3) ? null : reader.GetDateTime(3);
         var previousOption = reader.IsDBNull(4) ? 0 : reader.GetInt32(4);
         var previousRevision = reader.GetInt64(5);
+        var type = reader.GetString(6);
+        var definition = ReadJson<QuestionDefinition>(reader, 7);
+        var previousText = NullableText(reader, 8);
         await reader.DisposeAsync();
 
         // A request may have waited for the row lock across the deadline.
         await using var clock = new MySqlCommand("SELECT UTC_TIMESTAMP(6)", connection, transaction);
         var now = (DateTime)(await clock.ExecuteScalarAsync(cancellationToken))!;
         if (now < start || now >= end) return ExamAnswerSave.Unavailable;
+        var answerText = string.IsNullOrWhiteSpace(request.AnswerText) ? null : request.AnswerText;
+        if (type == ExamQuestionTypes.SingleChoice ? request.SelectedOption is < 1 or > 4 || answerText is not null
+            : request.SelectedOption != 0 || (type == ExamQuestionTypes.FillBlank && answerText?.Length > ExamQuestionTypes.MaxBlankCharacters))
+            return ExamAnswerSave.Invalid;
+        var correct = type == ExamQuestionTypes.SingleChoice ? correctOption == request.SelectedOption
+            : type == ExamQuestionTypes.FillBlank && answerText is not null && ExamQuestionTypes.MatchesBlank(definition!, answerText);
+        var points = correct ? maximum : 0;
         var revision = request.Revision ?? previousRevision + 1;
         if (request.Revision is long requestedRevision)
         {
-            if (requestedRevision == previousRevision && request.SelectedOption == previousOption) return ExamAnswerSave.Saved;
+            if (requestedRevision == previousRevision && request.SelectedOption == previousOption && answerText == previousText) return ExamAnswerSave.Saved;
             if (requestedRevision <= previousRevision) return ExamAnswerSave.Stale;
         }
 
         await using var save = new MySqlCommand("""
-            INSERT INTO exam_answers(attempt_id, question_id, selected_option, is_correct, points, revision)
-            VALUES (@attempt,@question,@selected,@correct,@points,@revision)
-            ON DUPLICATE KEY UPDATE selected_option=@selected, is_correct=@correct, points=@points, revision=@revision
+            INSERT INTO exam_answers(attempt_id, question_id, selected_option, is_correct, points, revision, answer_text, judge_status)
+            VALUES (@attempt,@question,@selected,@correct,@points,@revision,@text,@judge)
+            ON DUPLICATE KEY UPDATE selected_option=@selected, is_correct=@correct, points=@points, revision=@revision,
+                answer_text=@text, judge_status=@judge
             """, connection, transaction);
         save.Parameters.AddWithValue("@attempt", attemptId);
         save.Parameters.AddWithValue("@question", request.QuestionId);
@@ -635,6 +700,8 @@ public sealed class ExamStore
         save.Parameters.AddWithValue("@correct", correct);
         save.Parameters.AddWithValue("@points", points);
         save.Parameters.AddWithValue("@revision", revision);
+        save.Parameters.AddWithValue("@text", answerText);
+        save.Parameters.AddWithValue("@judge", type == ExamQuestionTypes.Program && answerText is not null ? "Pending" : null);
         await save.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ExamAnswerSave.Saved;
@@ -739,7 +806,17 @@ public sealed class ExamStore
 
     private static void AddQuestionParameters(MySqlCommand command, QuestionInput input)
     {
-        command.Parameters.AddWithValue("@stem", input.Stem.Trim()); command.Parameters.AddWithValue("@a", input.OptionA.Trim()); command.Parameters.AddWithValue("@b", input.OptionB.Trim()); command.Parameters.AddWithValue("@c", input.OptionC.Trim()); command.Parameters.AddWithValue("@d", input.OptionD.Trim()); command.Parameters.AddWithValue("@correct", input.CorrectOption); command.Parameters.AddWithValue("@published", input.IsPublished); command.Parameters.AddWithValue("@visibility", input.Visibility);
+        var singleChoice = input.QuestionType == ExamQuestionTypes.SingleChoice;
+        command.Parameters.AddWithValue("@stem", input.Stem.Trim());
+        command.Parameters.AddWithValue("@a", singleChoice ? input.OptionA.Trim() : "");
+        command.Parameters.AddWithValue("@b", singleChoice ? input.OptionB.Trim() : "");
+        command.Parameters.AddWithValue("@c", singleChoice ? input.OptionC.Trim() : "");
+        command.Parameters.AddWithValue("@d", singleChoice ? input.OptionD.Trim() : "");
+        command.Parameters.AddWithValue("@correct", singleChoice ? input.CorrectOption : 0);
+        command.Parameters.AddWithValue("@published", input.IsPublished);
+        command.Parameters.AddWithValue("@visibility", input.Visibility);
+        command.Parameters.AddWithValue("@type", input.QuestionType);
+        command.Parameters.AddWithValue("@definition", ExamQuestionTypes.Serialize(input.Definition));
         command.Parameters.AddWithValue("@points", (object?)input.Points ?? DBNull.Value);
     }
 

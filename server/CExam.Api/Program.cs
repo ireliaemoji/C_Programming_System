@@ -1,15 +1,47 @@
+using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
 using MySqlConnector;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
-builder.Services.AddSingleton(new ExamStore(connectionString));
+var localAccounts = new LocalAccountOptions(builder.Configuration["Accounts:LocalOutbox"]);
+builder.Services.AddSingleton(localAccounts);
+builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher>();
+builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
+builder.Services.AddSingleton(services => new ExamStore(connectionString,
+    services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+builder.Services.AddSingleton(services => new AccountStore(connectionString,
+    services.GetRequiredService<ExamStore>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
+    services.GetRequiredService<IDataProtectionProvider>()));
+builder.Services.AddAuthentication(AccountAuthentication.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, AccountAuthentication>(AccountAuthentication.SchemeName, _ => { });
+builder.Services.AddAuthorizationBuilder().AddPolicy("Teacher", policy => policy.RequireRole("Teacher"))
+    .AddPolicy("Student", policy => policy.RequireRole("Student"));
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("account", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.AddHostedService<ExamDeadlineWorker>();
-builder.Services.AddSingleton<SessionStore>();
+builder.Services.AddSingleton<DockerProgramJudge>();
+builder.Services.AddHostedService<ProgramJudgeWorker>();
 builder.Services.AddSingleton<QuestionImportService>();
 
 var app = builder.Build();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapAccounts();
+
+var api = app.MapGroup("/api").RequireAuthorization();
+var teacher = api.MapGroup("/teacher").RequireAuthorization("Teacher");
 
 app.MapGet("/health", async (HealthOptions options, ILogger<Program> logger, CancellationToken cancellationToken) =>
 {
@@ -30,49 +62,25 @@ app.MapGet("/health", async (HealthOptions options, ILogger<Program> logger, Can
     }
 });
 
-app.MapPost("/api/auth/register", async (RegisterRequest request, ExamStore store, CancellationToken cancellationToken) =>
+teacher.MapGet("/questions", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (string.IsNullOrWhiteSpace(request.Username) || request.Username.Length > 64 || string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8)
-        return Results.BadRequest(new { message = "用户名不能为空且密码至少需要 8 位。" });
-    var userId = await store.RegisterAsync(request.Username.Trim(), request.Password, cancellationToken);
-    return userId is null ? Results.Conflict(new { message = "用户名已存在。" }) : Results.Ok(new { id = userId.Value });
+    return Results.Ok(await store.GetTeacherQuestionsAsync(user.UserId(), cancellationToken));
 });
 
-app.MapPost("/api/auth/login", async (LoginRequest request, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/questions", async (QuestionInput request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password)) return Results.Unauthorized();
-    var user = await store.FindUserAsync(request.Username.Trim(), cancellationToken);
-    if (user is null || !Passwords.Verify(request.Password, user.PasswordHash))
-        return Results.Unauthorized();
-    return Results.Ok(sessions.Create(user));
+    if (ExamQuestionTypes.Validate(request) is { } message) return Results.BadRequest(new { message });
+    return Results.Ok(new { id = await store.CreateQuestionAsync(user.UserId(), request, cancellationToken) });
 });
 
-app.MapGet("/api/teacher/questions", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPut("/questions/{id:long}", async (long id, QuestionInput request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    return user.Role == "Teacher" ? Results.Ok(await store.GetTeacherQuestionsAsync(user.Id, cancellationToken)) : Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (ExamQuestionTypes.Validate(request) is { } message) return Results.BadRequest(new { message });
+    return await store.UpdateQuestionAsync(user.UserId(), id, request, cancellationToken) ? Results.Ok() : Results.NotFound();
 });
 
-app.MapPost("/api/teacher/questions", async (QuestionInput request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/questions/import", async (HttpRequest http, ClaimsPrincipal user, ExamStore store, QuestionImportService importer, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    if (!ValidQuestion(request)) return Results.BadRequest(new { message = "题干、四个选项、可见性和正确选项均不能为空且正确选项必须为1到4。" });
-    return Results.Ok(new { id = await store.CreateQuestionAsync(user.Id, request, cancellationToken) });
-});
-
-app.MapPut("/api/teacher/questions/{id:long}", async (long id, QuestionInput request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
-{
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    if (!ValidQuestion(request)) return Results.BadRequest(new { message = "题干、四个选项、可见性和正确选项均不能为空且正确选项必须为1到4。" });
-    return await store.UpdateQuestionAsync(user.Id, id, request, cancellationToken) ? Results.Ok() : Results.NotFound();
-});
-
-app.MapPost("/api/teacher/questions/import", async (HttpRequest http, ExamStore store, SessionStore sessions, QuestionImportService importer, CancellationToken cancellationToken) =>
-{
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (!http.HasFormContentType) return Results.BadRequest(new { message = "请使用 multipart/form-data 上传 CSV 或 XLSX 题库文件。" });
     var form = await http.ReadFormAsync(cancellationToken);
     var file = form.Files.GetFile("file");
@@ -80,175 +88,140 @@ app.MapPost("/api/teacher/questions/import", async (HttpRequest http, ExamStore 
     await using var stream = file.OpenReadStream();
     var parsed = await importer.ParseAsync(stream, file.FileName, cancellationToken);
     if (parsed.Errors.Count > 0) return Results.BadRequest(new { errors = parsed.Errors });
-    var count = await store.CreateQuestionsAsync(user.Id, parsed.Rows, cancellationToken);
+    var count = await store.CreateQuestionsAsync(user.UserId(), parsed.Rows, cancellationToken);
     return Results.Ok(new { imported = count, visibility = "TeacherPrivate" });
 });
 
-app.MapPost("/api/teacher/exams", async (ExamCreateRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/exams", async (ExamCreateRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200) return Results.BadRequest(new { message = "考试标题不能为空且不能超过200个字符。" });
-    try { return Results.Ok(new { id = await store.CreateExamAsync(user.Id, request, cancellationToken) }); }
+    try { return Results.Ok(new { id = await store.CreateExamAsync(user.UserId(), request, cancellationToken) }); }
     catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
 });
 
-app.MapGet("/api/teacher/exams", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return Results.Ok(await store.GetTeacherExamsAsync(user.Id, cancellationToken));
+    return Results.Ok(await store.GetTeacherExamsAsync(user.UserId(), cancellationToken));
 });
 
-app.MapGet("/api/teacher/exams/{id:long}/attempts", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapGet("/exams/{id:long}/attempts", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return Results.Ok(await store.GetTeacherAttemptsAsync(user.Id, id, cancellationToken));
+    return Results.Ok(await store.GetTeacherAttemptsAsync(user.UserId(), id, cancellationToken));
 });
 
-app.MapPost("/api/teacher/exams/{id:long}/publish-grades", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/exams/{id:long}/publish-grades", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var published = await store.PublishTeacherGradesAsync(user.Id, id, cancellationToken);
-    return published is null ? Results.NotFound() : published.Value ? Results.Ok(new { published = true }) : Results.Conflict(new { message = "考试结束后才能发布成绩。" });
+    var published = await store.PublishTeacherGradesAsync(user.UserId(), id, cancellationToken);
+    return published is null ? Results.NotFound() : published.Value ? Results.Ok(new { published = true }) : Results.Conflict(new { message = "请在考试结束、评测完成并处理系统错误后发布成绩。" });
 });
 
-app.MapPost("/api/teacher/exams/{id:long}/close", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/exams/{id:long}/close", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return await store.CloseUntimedExamAsync(user.Id, id, cancellationToken)
+    return await store.CloseUntimedExamAsync(user.UserId(), id, cancellationToken)
         ? Results.Ok()
         : Results.Conflict(new { message = "只有本人已开放且未设置截止时间的考试可以手动结束。" });
 });
 
-app.MapGet("/api/teacher/attempts/{id:long}/answers", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapGet("/attempts/{id:long}/answers", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var answers = await store.GetReviewAnswersAsync(user.Id, id, teacher: true, cancellationToken);
+    var answers = await store.GetReviewAnswersAsync(user.UserId(), id, teacher: true, cancellationToken);
     return answers is null ? Results.NotFound() : Results.Ok(answers);
 });
 
-app.MapPost("/api/teacher/attempts/{attemptId:long}/answers/{questionId:long}/grade", async (long attemptId, long questionId, GradeAnswerRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/attempts/{attemptId:long}/answers/{questionId:long}/grade", async (long attemptId, long questionId, GradeAnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (request.Points is not int points) return Results.BadRequest(new { message = "请选择要给的分值。" });
     try
     {
-        var result = await store.GradeTeacherAnswerAsync(user.Id, attemptId, questionId, points, cancellationToken);
+        var result = await store.GradeTeacherAnswerAsync(user.UserId(), attemptId, questionId, points, request.Feedback, cancellationToken);
         return result is null ? Results.NotFound() : Results.Ok(result);
     }
     catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
 });
 
-app.MapPost("/api/teacher/classes", async (ClassCreateRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/classes", async (ClassCreateRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120) return Results.BadRequest(new { message = "班级名称不能为空且不能超过120个字符。" });
-    return Results.Ok(new { id = await store.CreateClassAsync(user.Id, request.Name, cancellationToken) });
+    return Results.Ok(new { id = await store.CreateClassAsync(user.UserId(), request.Name, cancellationToken) });
 });
 
-app.MapGet("/api/teacher/classes", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapGet("/classes", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    return Results.Ok(await store.GetTeacherClassesAsync(user.Id, cancellationToken));
+    return Results.Ok(await store.GetTeacherClassesAsync(user.UserId(), cancellationToken));
 });
 
-app.MapPost("/api/teacher/classes/{id:long}/members", async (long id, ClassMemberRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+teacher.MapPost("/classes/{id:long}/members", async (long id, ClassMemberRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Teacher") return Results.StatusCode(StatusCodes.Status403Forbidden);
     if (request.Usernames is null || request.Usernames.Count == 0) return Results.BadRequest(new { message = "至少需要一个学生账号。" });
-    try { return Results.Ok(new { added = await store.AddClassMembersAsync(user.Id, id, request.Usernames, cancellationToken) }); }
+    try { return Results.Ok(new { added = await store.AddClassMembersAsync(user.UserId(), id, request.Usernames, cancellationToken) }); }
     catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
 });
 
-app.MapGet("/api/questions", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/questions", async (ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out _)) return Results.Unauthorized();
     return Results.Ok(await store.GetQuestionsAsync(cancellationToken));
 });
 
-app.MapPost("/api/questions/{id:long}/answer", async (long id, AnswerRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapPost("/questions/{id:long}/answer", async (long id, AnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
     if (request.SelectedOption is < 1 or > 4) return Results.BadRequest(new { message = "选项必须是 1 到 4。" });
-    var result = await store.SaveAnswerAsync(user.Id, id, request.SelectedOption, cancellationToken);
+    var result = await store.SaveAnswerAsync(user.UserId(), id, request.SelectedOption, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(new { questionId = id, isCorrect = result.Value });
 });
 
-app.MapGet("/api/exams", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    return Results.Ok(await store.GetExamsAsync(user.Id, cancellationToken));
+    return Results.Ok(await store.GetExamsAsync(user.UserId(), cancellationToken));
 });
 
-app.MapPost("/api/exams/{id:long}/start", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapPost("/exams/{id:long}/start", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    var attempt = await store.StartAttemptAsync(user.Id, id, cancellationToken);
+    var attempt = await store.StartAttemptAsync(user.UserId(), id, cancellationToken);
     return attempt is null ? Results.NotFound() : Results.Ok(attempt);
 });
 
-app.MapGet("/api/exam-attempts/{id:long}", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/exam-attempts/{id:long}", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    var attempt = await store.GetAttemptAsync(user.Id, id, cancellationToken);
+    var attempt = await store.GetAttemptAsync(user.UserId(), id, cancellationToken);
     return attempt is null ? Results.NotFound() : Results.Ok(attempt);
 });
 
-app.MapGet("/api/exam-attempts/{id:long}/questions", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/exam-attempts/{id:long}/questions", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    var questions = await store.GetAttemptQuestionsAsync(user.Id, id, cancellationToken);
+    var questions = await store.GetAttemptQuestionsAsync(user.UserId(), id, cancellationToken);
     return questions is null ? Results.NotFound() : Results.Ok(questions);
 });
 
-app.MapPost("/api/exam-attempts/{id:long}/answers", async (long id, ExamAnswerRequest request, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapPost("/exam-attempts/{id:long}/answers", async (long id, ExamAnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (request.SelectedOption is < 1 or > 4) return Results.BadRequest(new { message = "选项必须是1到4。" });
+    if (request.AnswerText?.Length > ExamQuestionTypes.MaxCodeCharacters || request.SelectedOption is < 0 or > 4)
+        return Results.BadRequest(new { message = "选项或文本答案超出有效范围。" });
     if (request.Revision is <= 0) return Results.BadRequest(new { message = "答案版本必须为正整数。" });
-    return await store.SaveExamAnswerAsync(user.Id, id, request, cancellationToken) switch
+    return await store.SaveExamAnswerAsync(user.UserId(), id, request, cancellationToken) switch
     {
         ExamAnswerSave.Saved => Results.Ok(),
+        ExamAnswerSave.Invalid => Results.BadRequest(new { message = "答案格式不符合题型。" }),
         ExamAnswerSave.Stale => Results.Conflict(new { message = "服务器已有相同或更新的答案版本。" }),
         _ => Results.NotFound()
     };
 });
 
-app.MapPost("/api/exam-attempts/{id:long}/submit", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapPost("/exam-attempts/{id:long}/submit", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    var result = await store.SubmitAttemptAsync(user.Id, id, cancellationToken);
+    var result = await store.SubmitAttemptAsync(user.UserId(), id, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 });
 
-app.MapGet("/api/grades", async (HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/grades", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    return Results.Ok(await store.GetGradesAsync(user.Id, cancellationToken));
+    return Results.Ok(await store.GetGradesAsync(user.UserId(), cancellationToken));
 });
 
-app.MapGet("/api/grades/{id:long}/answers", async (long id, HttpRequest http, ExamStore store, SessionStore sessions, CancellationToken cancellationToken) =>
+api.MapGet("/grades/{id:long}/answers", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    if (!sessions.TryGet(http.Headers.Authorization, out var user)) return Results.Unauthorized();
-    if (user.Role != "Student") return Results.StatusCode(StatusCodes.Status403Forbidden);
-    var answers = await store.GetReviewAnswersAsync(user.Id, id, teacher: false, cancellationToken);
+    var answers = await store.GetReviewAnswersAsync(user.UserId(), id, teacher: false, cancellationToken);
     return answers is null ? Results.NotFound() : Results.Ok(answers);
-});
-
-static bool ValidQuestion(QuestionInput request) =>
-    !string.IsNullOrWhiteSpace(request.Stem) && !string.IsNullOrWhiteSpace(request.OptionA) &&
-    !string.IsNullOrWhiteSpace(request.OptionB) && !string.IsNullOrWhiteSpace(request.OptionC) &&
-    !string.IsNullOrWhiteSpace(request.OptionD) && request.CorrectOption is >= 1 and <= 4 && request.Points is not <= 0 &&
-    request.Visibility is QuestionVisibilities.TeacherPrivate or QuestionVisibilities.ClassOnly or QuestionVisibilities.PublicPractice;
+}).RequireAuthorization("Student");
 
 app.Run();
 

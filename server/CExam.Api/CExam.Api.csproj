@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="MySqlConnector" Version="2.6.1" />
+    <EmbeddedResource Include="Database/002_accounts.sql" />
+    <EmbeddedResource Include="Database/003_exam_question_types.sql" />
   </ItemGroup>
 
 </Project>

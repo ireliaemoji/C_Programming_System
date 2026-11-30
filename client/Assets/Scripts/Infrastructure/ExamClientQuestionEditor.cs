@@ -1,0 +1,204 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using UnityEngine;
+
+public sealed partial class ExamClientDemo
+{
+    private const string FillBlank = "FillBlank";
+    private const string ProgramQuestion = "Program";
+    private readonly List<ProgramTestDto> editorCases = new();
+    private string editorQuestionType;
+    private long editorQuestionId;
+    private int editorCaseIndex;
+    private bool questionSaving;
+
+    private static bool IsTextQuestion(AttemptQuestionDto question) =>
+        question.questionType == FillBlank || question.questionType == ProgramQuestion;
+
+    private static bool IsAnswered(AttemptQuestionDto question) =>
+        IsTextQuestion(question) ? !string.IsNullOrWhiteSpace(question.answerText) : question.selectedOption > 0;
+
+    private static string QuestionTypeName(string type) => type == ProgramQuestion ? "程序设计题" : type == FillBlank ? "填空题" : "单选题";
+
+    private void BindTypedControls(UiLayoutView view)
+    {
+        view.examAnswerText.onValueChanged.AddListener(value => ChangeTextAnswer(view, value));
+        view.openQuestionEditor.onClick.AddListener(() => OpenQuestionEditor(null));
+        view.chooseBlank.onClick.AddListener(() => ChangeQuestionEditorType(FillBlank));
+        view.chooseProgram.onClick.AddListener(() => ChangeQuestionEditorType(ProgramQuestion));
+        view.previousCase.onClick.AddListener(() => MoveTestCase(-1));
+        view.nextCase.onClick.AddListener(() => MoveTestCase(1));
+        view.addCase.onClick.AddListener(() =>
+        {
+            if (editorCases.Count >= 8) return;
+            CaptureTestCase();
+            editorCases.Add(new ProgramTestDto());
+            editorCaseIndex = editorCases.Count - 1;
+            RefreshQuestionEditor();
+        });
+        view.removeCase.onClick.AddListener(() =>
+        {
+            if (editorCases.Count <= 1) return;
+            editorCases.RemoveAt(editorCaseIndex);
+            editorCaseIndex = Math.Min(editorCaseIndex, editorCases.Count - 1);
+            RefreshQuestionEditor();
+        });
+        view.saveQuestion.onClick.AddListener(() => StartCoroutine(SaveTypedQuestion(view)));
+        view.closeQuestionEditor.onClick.AddListener(() => { if (!questionSaving) CloseQuestionEditor(); });
+    }
+
+    private void OpenQuestionEditor(QuestionDto question)
+    {
+        editorQuestionId = question?.id ?? 0;
+        editorQuestionType = question?.questionType ?? FillBlank;
+        editorCases.Clear();
+        if (question?.definition?.testCases is { } tests)
+            editorCases.AddRange(tests.Select(test => new ProgramTestDto { input = test.input, expectedOutput = test.expectedOutput }));
+        if (editorCases.Count == 0) editorCases.Add(new ProgramTestDto());
+        editorCaseIndex = 0;
+        foreach (var view in uiRoot.Views)
+        {
+            view.questionEditor.SetActive(true);
+            view.questionEditStem.SetTextWithoutNotify(question?.stem ?? "");
+            view.questionEditPoints.SetTextWithoutNotify((question?.points ?? 1).ToString(CultureInfo.InvariantCulture));
+            view.questionEditAnswers.SetTextWithoutNotify(string.Join("\n", question?.definition?.acceptedAnswers ?? Array.Empty<string>()));
+        }
+        RefreshQuestionEditor();
+    }
+
+    private void CloseQuestionEditor()
+    {
+        foreach (var view in uiRoot.Views) view.questionEditor.SetActive(false);
+    }
+
+    private void ChangeQuestionEditorType(string type)
+    {
+        if (editorQuestionType == ProgramQuestion) CaptureTestCase();
+        editorQuestionType = type;
+        RefreshQuestionEditor();
+    }
+
+    private void MoveTestCase(int direction)
+    {
+        CaptureTestCase();
+        editorCaseIndex = Math.Clamp(editorCaseIndex + direction, 0, editorCases.Count - 1);
+        RefreshQuestionEditor();
+    }
+
+    private void CaptureTestCase()
+    {
+        var view = uiRoot.View;
+        editorCases[editorCaseIndex] = new ProgramTestDto { input = view.testInput.text, expectedOutput = view.testOutput.text };
+    }
+
+    private void RefreshQuestionEditor()
+    {
+        var program = editorQuestionType == ProgramQuestion;
+        var test = editorCases[editorCaseIndex];
+        foreach (var view in uiRoot.Views)
+        {
+            view.questionEditorTitle.text = (editorQuestionId == 0 ? "新建" : "编辑") + QuestionTypeName(editorQuestionType);
+            view.chooseProgram.interactable = !program;
+            view.chooseBlank.interactable = program;
+            view.questionEditAnswers.transform.parent.gameObject.SetActive(!program);
+            view.programCaseEditor.SetActive(program);
+            view.caseCounter.text = $"用例 {editorCaseIndex + 1} / {editorCases.Count}";
+            view.previousCase.interactable = editorCaseIndex > 0;
+            view.nextCase.interactable = editorCaseIndex + 1 < editorCases.Count;
+            view.addCase.interactable = editorCases.Count < 8;
+            view.removeCase.interactable = editorCases.Count > 1;
+            view.testInput.SetTextWithoutNotify(test.input);
+            view.testOutput.SetTextWithoutNotify(test.expectedOutput);
+        }
+    }
+
+    private IEnumerator SaveTypedQuestion(UiLayoutView view)
+    {
+        if (questionSaving) yield break;
+        if (!int.TryParse(view.questionEditPoints.text, out var points) || points <= 0)
+        {
+            SetStatus("请输入正整数分值。");
+            yield break;
+        }
+        questionSaving = true;
+        var request = new QuestionDto
+        {
+            stem = view.questionEditStem.text, points = points, questionType = editorQuestionType,
+            isPublished = true, visibility = "TeacherPrivate", definition = new DefinitionDto()
+        };
+        if (editorQuestionType == ProgramQuestion)
+        {
+            CaptureTestCase();
+            request.definition.testCases = editorCases.ToArray();
+        }
+        else
+        {
+            request.definition.acceptedAnswers = view.questionEditAnswers.text.Split('\n')
+                .Select(value => value.Trim()).Where(value => value.Length > 0).ToArray();
+        }
+        // Unity's JsonUtility serializes missing array fields as empty arrays. The API
+        // accepts either empty or absent lists for fields belonging to the other type.
+        var id = editorQuestionId;
+        var path = id == 0 ? "/api/teacher/questions" : $"/api/teacher/questions/{id}";
+        yield return Send(path, JsonUtility.ToJson(request), id == 0 ? "POST" : "PUT", token, response =>
+        {
+            var savedId = id == 0 ? JsonUtility.FromJson<QuestionDto>(response).id : id;
+            CloseQuestionEditor();
+            StartCoroutine(LoadTeacherData());
+            SetStatus($"题目 #{savedId} 已保存，可在组卷时填写此编号。");
+        });
+        questionSaving = false;
+    }
+
+    private void ChangeTextAnswer(UiLayoutView source, string value)
+    {
+        if (source != uiRoot.View || submitting || DeadlineReached || examDraft == null || activeQuestion >= attemptQuestions.Length) return;
+        var question = attemptQuestions[activeQuestion];
+        if (!IsTextQuestion(question)) return;
+        var wasAnswered = IsAnswered(question);
+        RecordAnswer(question, 0, value);
+        if (wasAnswered != IsAnswered(question)) RefreshQuestionNumbers();
+    }
+
+    private void RecordAnswer(AttemptQuestionDto question, int option, string text)
+    {
+        question.selectedOption = option;
+        question.answerText = text;
+        question.revision = ++nextAnswerRevision;
+        pendingAnswers[question.id] = new PendingExamAnswer
+        {
+            questionId = question.id, selectedOption = option, answerText = text, revision = question.revision
+        };
+        WriteDraft();
+    }
+
+    private void RefreshQuestionNumbers()
+    {
+        foreach (var view in uiRoot.Views)
+        {
+            view.questionNumbers.Clear();
+            for (var index = 0; index < attemptQuestions.Length; index++)
+            {
+                var target = index;
+                var mark = IsAnswered(attemptQuestions[index]) ? "已答" : "未答";
+                view.questionNumbers.Add($"{index + 1:00}  {mark}", "", index == activeQuestion ? "当前" : "选择",
+                    () => { activeQuestion = target; QueueUi(ShowExam); });
+            }
+        }
+    }
+
+    private static string JudgeLabel(string status) => status switch
+    {
+        "Accepted" => "通过", "Partial" => "部分通过", "Pending" => "等待评测",
+        "CompileError" => "编译错误", "WrongAnswer" => "答案错误", "RuntimeError" => "运行错误",
+        "TimeLimit" => "超时", "MemoryLimit" => "内存超限", "OutputLimit" => "输出超限",
+        "SystemError" => "评测系统错误", _ => "未作答"
+    };
+
+    [Serializable] private sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; }
+    [Serializable] private sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
+    [Serializable] private sealed class CaseResultDto { public int number, points; public string status; }
+}

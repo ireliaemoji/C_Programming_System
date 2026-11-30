@@ -135,9 +135,19 @@ if (Test-PortInUse $ApiPort) {
     }
 }
 
+$judgeImage = 'gcc:14.2.0-bookworm@sha256:b99b86a28812b1e6453a231a947dc43d76fe192788a12f344a9b568bf9f5d24c'
+docker image inspect $judgeImage *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Output 'Downloading the fixed GCC image for the C program judge...'
+    docker pull $judgeImage
+    if ($LASTEXITCODE -ne 0) { throw 'The GCC judge image could not be downloaded.' }
+}
+
 New-Item -ItemType Directory -Force $stateDirectory | Out-Null
 $env:ConnectionStrings__Default = "Server=127.0.0.1;Port=$mysqlHostPort;Database=c_exam;User=exam_app;Password=$($values.MYSQL_PASSWORD);"
 $env:ASPNETCORE_URLS = "http://127.0.0.1:$ApiPort"
+$env:Accounts__LocalOutbox = Join-Path $stateDirectory 'mail-outbox'
+$env:Judge__Enabled = 'true'
 $apiProcess = Start-Process -FilePath 'dotnet' -WorkingDirectory $projectRoot -ArgumentList @('run', '--project', 'server/CExam.Api', '--no-launch-profile') -RedirectStandardOutput $apiLog -RedirectStandardError $apiErrorLog -PassThru -WindowStyle Hidden
 $apiProcess.Id | Set-Content -LiteralPath $pidFile
 

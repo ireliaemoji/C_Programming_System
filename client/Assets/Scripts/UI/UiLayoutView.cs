@@ -14,7 +14,15 @@ public sealed class UiLayoutView : MonoBehaviour
     public Sprite[] studentIcons, teacherIcons;
     public Text title, userName, status;
     public Image avatar;
-    public InputField username, password;
+    public GameObject loginCard, accountCard;
+    public InputField username, password, accountUsername, accountEmail, accountPassword, accountCode;
+    public InputField examAnswerText, questionEditStem, questionEditPoints, questionEditAnswers, testInput, testOutput, gradePoints, gradeFeedback;
+    public GameObject questionEditor, programCaseEditor, gradeEditor;
+    public Button openQuestionEditor, chooseBlank, chooseProgram, previousCase, nextCase, addCase, removeCase, saveQuestion, closeQuestionEditor;
+    public Button saveGrade, closeGradeEditor;
+    public Text questionEditorTitle, caseCounter, gradeHint;
+    public Button accountBack, forgotPassword, accountSendCode, accountConfirm;
+    public Text accountTitle, accountSendLabel, accountConfirmLabel;
     public Button login, register, logout, refreshExams, heroAction;
     public Button refreshPublished;
     public Button[] shortcuts;
@@ -61,6 +69,7 @@ public sealed class UiLayoutView : MonoBehaviour
             navigationButtons[i].GetComponent<Image>().color = selected ? new Color(.83f, .91f, 1f) : Color.white;
         }
         submitDialog.SetActive(false);
+        gradeEditor.SetActive(false);
         questionDrawer.SetActive(name == "Desktop");
     }
 }

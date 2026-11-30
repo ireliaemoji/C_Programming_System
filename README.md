@@ -28,7 +28,7 @@
 - `docs/issues-and-solutions.md`：问题、原因、处理和剩余动作
 - `docs/multi-computer-deployment.md`：多电脑数据源安排、迁移与安全边界
 - `docs/tasks/next-implementation.md`：可交给另一个对话窗口的下一轮实施任务书
-- `docs/tasks/phase2-minimal-business-loop.md`：第一阶段工具复验后的系统开发下一步实施计划（不是毕业设计任务书）
+- `docs/tasks/phase2-minimal-business-loop.md`：账户和混合考试阶段的实施状态与 B 机统一复验步骤
 - `docs/design/system-development-slice.md`：首个客户端闭环的 API、数据、安全边界和 UI 设计
 - `docs/tasks/ui-layer-integration.md`：工程内独立 UI 层首版范围和验收步骤
 - `docs/development-workspace.md`：唯一开发工作区和旧副本处理规则
@@ -58,7 +58,7 @@
 
 本机 A 同时开发客户端和服务端，B 按指定提交独立运行并记录问题，A 修复后 B 复验。两边数据库独立，通过结构迁移和种子数据建立一致的测试条件，不同步整个数据库，也不随 Docker 账号迁移数据。先前共享数据库的方案仅保留为后续集中演示或正式部署选项。详见 [开发与验收方案](docs/multi-computer-deployment.md)。
 
-B 机首次部署进度见 [2026-11-21 验收记录](docs/validation/2026-11-21-B-dce3fcb.md)：核心运行验收（含 Unity、503、持久化）通过。三项环境工具缺陷已在本地修复，待 B 在修复提交上复验；LibreOffice 26.8.3.1 已安装并完成两份毕业设计 Word 的逐页渲染检查。复验通过后按 [系统开发下一步实施计划](docs/tasks/phase2-minimal-business-loop.md) 开始系统开发。毕业设计任务书本身覆盖整个系统，不等同于当前阶段记录。
+B 机首次部署见 [2026-11-21 验收记录](docs/validation/2026-11-21-B-dce3fcb.md)，环境工具与考试收尾的复验已通过。账户阶段已实施 ASP.NET Core 身份组件、持久会话、本地邮件验证和 Unity 账户界面。填空题、程序设计题、隔离评测和教师评语并入本阶段。详见 [B 机统一验收任务](docs/tasks/2026-11-30-B-combined-exam-acceptance.md)。
 
 A 端已开始系统开发首个客户端闭环，当前实现和限制见 [闭环设计](docs/design/system-development-slice.md)；真实数据库和 Unity PlayMode 复验完成前，不宣称业务流程已通过。
 
@@ -75,5 +75,9 @@ UI 层采用工程内独立 uGUI 实现，`client/Assets/Resources/UI/UiRoot.pre
 考试使用发布时保存的题面、标准答案和分值。客户端截止前可补传待同步草稿，手动交卷等待保存确认；到期后查询服务端自动交卷结果。B 机验收任务见 [考试收尾验收](docs/tasks/2026-11-25-B-exam-offline-closeout.md)。
 
 API 启动后可执行 `powershell -ExecutionPolicy Bypass -File tools/test-business-boundaries.ps1`，脚本登录本地演示教师并创建临时学生和班级，验证时间、班级、角色边界和试卷历史一致性。使用预先创建的第二位测试教师时，可在 Windows PowerShell 执行 `.\tools\test-business-boundaries.ps1 -OtherTeacher (Get-Credential)` 补测跨教师班级权限。脚本不会删除数据库卷；测试数据需按本地演示数据清理策略处理。
+
+账户联调请从本地启动脚本开启的回环 API 进入。Unity 登录页提供学生注册及找回密码，验证码写入 Git 忽略的 `.local/mail-outbox` 中的 JSON 文件。可用 `powershell -ExecutionPolicy Bypass -File tools/test-accounts.ps1` 在隔离环境复验。若旧 API 仍在运行，需先重启为本轮构建。同一 Unity 客户端在 API 重启后可继续使用仍有效的会话。升级前签发的旧内存令牌需重新登录一次。
+
+教师可在题库新建或编辑填空题及程序设计题，用题号组入同一份正式试卷。程序题提交完整 C17 程序，评测按标准输入和输出运行。首次使用本地启动脚本会拉取固定的 GCC 镜像。教师可在答卷页刷新逐例结果、保存人工分和评语，考试结束且处理完评测后开放成绩。学生从成绩页回看自己的代码、自动分、最终分和评语。
 
 题库导入模板见 [`docs/templates/question-bank-import.csv`](docs/templates/question-bank-import.csv)。当前采用 Excel 兼容 CSV；题目可见性和考试学生分配由服务端控制，公开练习接口不会返回教师私有题。

@@ -9,7 +9,7 @@ using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.UI;
 
-public sealed class ExamClientDemo : MonoBehaviour
+public sealed partial class ExamClientDemo : MonoBehaviour
 {
     [SerializeField] private string baseUrl = "http://localhost:5000";
     private UiRoot uiRoot;
@@ -28,6 +28,7 @@ public sealed class ExamClientDemo : MonoBehaviour
     private long selectedClassId;
     private bool submitting;
     private bool startingExam;
+    private bool accountBusy, resetPassword, emailCodeRequested, sessionEnding;
     private bool reviewMutationPending;
     private Coroutine autoSave;
     private ExamDraftFile examDraft;
@@ -51,6 +52,7 @@ public sealed class ExamClientDemo : MonoBehaviour
             {
                 v.timer.text = "考试时间已结束";
                 v.submitExam.interactable = false;
+                v.examAnswerText.interactable = false;
                 v.submitDialog.SetActive(false);
                 foreach (var option in v.options) option.interactable = false;
             }
@@ -77,9 +79,14 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private void Bind(UiLayoutView v)
     {
+        BindTypedControls(v);
         v.login.onClick.AddListener(() => StartCoroutine(Login()));
-        v.register.onClick.AddListener(() => StartCoroutine(Register()));
-        v.logout.onClick.AddListener(() => QueueUi(ShowLogin));
+        v.register.onClick.AddListener(() => ShowAccountForm(reset: false));
+        v.forgotPassword.onClick.AddListener(() => ShowAccountForm(reset: true));
+        v.accountBack.onClick.AddListener(() => ShowAccountForm(reset: false, visible: false));
+        v.accountSendCode.onClick.AddListener(() => StartCoroutine(RequestEmailCode(v)));
+        v.accountConfirm.onClick.AddListener(() => StartCoroutine(ConfirmEmailCode(v)));
+        v.logout.onClick.AddListener(() => StartCoroutine(Logout()));
         v.heroAction.onClick.AddListener(() => QueueUi(ShowExamList));
         v.refreshExams.onClick.AddListener(() => { if (role == "Teacher") StartCoroutine(LoadTeacherData()); else StartCoroutine(LoadExams()); });
         for (var i = 0; i < v.navigationButtons.Length; i++)
@@ -111,7 +118,7 @@ public sealed class ExamClientDemo : MonoBehaviour
         v.submitExam.onClick.AddListener(() =>
         {
             if (submitting || DeadlineReached) return;
-            v.submitSummary.text = $"已答 {attemptQuestions.Count(q => q.selectedOption > 0)} / {attemptQuestions.Length} 题。交卷后本次作答将结束。";
+            v.submitSummary.text = $"已答 {attemptQuestions.Count(IsAnswered)} / {attemptQuestions.Length} 题。交卷后本次作答将结束。";
             v.submitDialog.SetActive(true);
         });
         v.cancelSubmit.onClick.AddListener(() => v.submitDialog.SetActive(false));
@@ -124,14 +131,16 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private static void CopyFormValues(UiLayoutView from, UiLayoutView to)
     {
-        var source = new[] { from.username, from.password, from.className, from.members, from.importPath, from.examName, from.questionIds, from.studentIds, from.classIds, from.delayMinutes, from.durationMinutes };
-        var target = new[] { to.username, to.password, to.className, to.members, to.importPath, to.examName, to.questionIds, to.studentIds, to.classIds, to.delayMinutes, to.durationMinutes };
+        var source = new[] { from.username, from.password, from.accountUsername, from.accountEmail, from.accountPassword, from.accountCode, from.className, from.members, from.importPath, from.examName, from.questionIds, from.studentIds, from.classIds, from.delayMinutes, from.durationMinutes, from.questionEditStem, from.questionEditPoints, from.questionEditAnswers, from.testInput, from.testOutput, from.gradePoints, from.gradeFeedback };
+        to.examAnswerText.SetTextWithoutNotify(from.examAnswerText.text);
+        var target = new[] { to.username, to.password, to.accountUsername, to.accountEmail, to.accountPassword, to.accountCode, to.className, to.members, to.importPath, to.examName, to.questionIds, to.studentIds, to.classIds, to.delayMinutes, to.durationMinutes, to.questionEditStem, to.questionEditPoints, to.questionEditAnswers, to.testInput, to.testOutput, to.gradePoints, to.gradeFeedback };
         for (var i = 0; i < source.Length; i++) target[i].SetTextWithoutNotify(source[i].text);
     }
 
     private void ShowPage(UiPage page)
     {
         uiRoot.Show(page, role == "Teacher", signedInName);
+        CloseQuestionEditor();
         foreach (var v in uiRoot.Views)
         {
             v.examList.gameObject.SetActive(role != "Teacher");
@@ -145,7 +154,7 @@ public sealed class ExamClientDemo : MonoBehaviour
         activeExam = null; attempt = null; activeEnd = null; startingExam = false; examDraft = null; serverNow = null; serverClockOffset = TimeSpan.Zero; refreshingExpiredAttempt = false;
         token = role = signedInName = null;
         ShowPage(UiPage.Login);
-        SetStatus("请输入账号和密码。");
+        ShowAccountForm(reset: false, visible: false);
     }
 
     private void ShowTeacherHome()
@@ -180,29 +189,35 @@ public sealed class ExamClientDemo : MonoBehaviour
         {
             v.examTitle.text = activeExam.title;
             v.timer.text = activeEnd.HasValue ? "计算剩余时间…" : "不限时";
-            v.questionNumbers.Clear();
             v.previousQuestion.interactable = !submitting && activeQuestion > 0;
             v.nextQuestion.interactable = !submitting && activeQuestion + 1 < attemptQuestions.Length;
             v.submitExam.interactable = !submitting && !DeadlineReached;
             v.questionProgress.text = $"第 {(attemptQuestions.Length == 0 ? 0 : activeQuestion + 1)} / {attemptQuestions.Length} 题";
-            if (attemptQuestions.Length == 0) { v.questionStem.text = "暂无题目或考试已结束。"; foreach (var b in v.options) b.gameObject.SetActive(false); continue; }
+            if (attemptQuestions.Length == 0)
+            {
+                v.questionStem.text = "暂无题目或考试已结束。";
+                v.examAnswerText.transform.parent.gameObject.SetActive(false);
+                foreach (var b in v.options) b.gameObject.SetActive(false);
+                continue;
+            }
             var q = attemptQuestions[activeQuestion];
-            v.questionStem.text = q.stem;
+            var textQuestion = IsTextQuestion(q);
+            v.questionStem.text = textQuestion ? $"{QuestionTypeName(q.questionType)}　{q.stem}" : q.stem;
+            v.examAnswerText.transform.parent.gameObject.SetActive(textQuestion);
+            v.examAnswerText.characterLimit = q.questionType == FillBlank ? 500 : 16384;
+            v.examAnswerText.lineType = q.questionType == FillBlank ? InputField.LineType.SingleLine : InputField.LineType.MultiLineNewline;
+            v.examAnswerText.interactable = !submitting && !DeadlineReached;
+            v.examAnswerText.SetTextWithoutNotify(q.answerText ?? "");
             var labels = new[] { q.optionA, q.optionB, q.optionC, q.optionD };
             for (var i = 0; i < 4; i++)
             {
-                v.options[i].gameObject.SetActive(true);
+                v.options[i].gameObject.SetActive(!textQuestion);
                 v.options[i].interactable = !submitting && !DeadlineReached;
                 v.optionLabels[i].text = $"{(char)('A' + i)}. {labels[i]}" + (q.selectedOption == i + 1 ? "  ✓" : "");
                 v.options[i].GetComponent<Image>().color = q.selectedOption == i + 1 ? new Color(.78f, .9f, 1f) : Color.white;
             }
-            for (var i = 0; i < attemptQuestions.Length; i++)
-            {
-                var index = i;
-                var mark = attemptQuestions[i].selectedOption > 0 ? "已答" : "未答";
-                v.questionNumbers.Add($"{i + 1:00}  {mark}", "", i == activeQuestion ? "当前" : "选择", () => { activeQuestion = index; QueueUi(ShowExam); });
-            }
         }
+        RefreshQuestionNumbers();
     }
 
     private void ChangeQuestion(int offset)
@@ -216,13 +231,8 @@ public sealed class ExamClientDemo : MonoBehaviour
     {
         if (submitting || DeadlineReached || examDraft == null || activeQuestion >= attemptQuestions.Length) return;
         var question = attemptQuestions[activeQuestion];
-        question.selectedOption = option;
-        question.revision = ++nextAnswerRevision;
-        pendingAnswers[question.id] = new PendingExamAnswer
-        {
-            questionId = question.id, selectedOption = option, revision = question.revision
-        };
-        WriteDraft();
+        if (IsTextQuestion(question)) return;
+        RecordAnswer(question, option, null);
         QueueUi(ShowExam);
     }
 
@@ -246,6 +256,7 @@ public sealed class ExamClientDemo : MonoBehaviour
     {
         if (submitting || DeadlineReached || activeExam == null || examDraft == null) yield break;
         submitting = true;
+        foreach (var view in uiRoot.Views) view.examAnswerText.interactable = false;
         StopAutoSave();
         var synced = false;
         yield return SyncPendingAnswers(result => synced = result);
@@ -264,6 +275,8 @@ public sealed class ExamClientDemo : MonoBehaviour
             SetStatus("还有答案未同步。请检查网络后重新交卷。");
         }
         submitting = false;
+        if (activeExam != null && !DeadlineReached)
+            foreach (var view in uiRoot.Views) view.examAnswerText.interactable = true;
     }
 
     private void ClearDraft()
@@ -277,9 +290,124 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private IEnumerator Login()
     {
-        yield return Send("/api/auth/login", JsonUtility.ToJson(new LoginRequest { username = uiRoot.View.username.text, password = uiRoot.View.password.text }), "POST", null, response => { var auth = JsonUtility.FromJson<AuthDto>(response); token = auth.token; role = auth.role; signedInName = auth.username; SetStatus($"已登录：{auth.username}（{role}）"); QueueUi(() => { if (role == "Teacher") ShowTeacherHome(); else ShowStudentHome(); }); });
+        if (accountBusy) yield break;
+        accountBusy = true;
+        var credentials = new AccountRequest { username = uiRoot.View.username.text, password = uiRoot.View.password.text };
+        yield return Send("/api/auth/login", JsonUtility.ToJson(credentials), "POST", null, response =>
+        {
+            var auth = JsonUtility.FromJson<AuthDto>(response);
+            token = auth.token;
+            role = auth.role;
+            signedInName = auth.username;
+            foreach (var view in uiRoot.Views) view.password.SetTextWithoutNotify("");
+            SetStatus($"已登录：{auth.username}（{role}）");
+            QueueUi(() => { if (role == "Teacher") ShowTeacherHome(); else ShowStudentHome(); });
+        }, code =>
+        {
+            if (code == 401) SetStatus("用户名或密码错误。");
+            if (code == 409)
+            {
+                accountBusy = false;
+                ShowAccountForm(reset: false, verification: true);
+                SetStatus("请填写注册邮箱，再获取或输入验证码。");
+            }
+        });
+        accountBusy = false;
     }
-    private IEnumerator Register() { yield return Send("/api/auth/register", JsonUtility.ToJson(new LoginRequest { username = uiRoot.View.username.text, password = uiRoot.View.password.text }), "POST", null, _ => SetStatus("注册成功，请登录。")); }
+
+    private void ShowAccountForm(bool reset, bool visible = true, bool verification = false)
+    {
+        if (accountBusy) return;
+        resetPassword = reset;
+        emailCodeRequested = verification;
+        foreach (var view in uiRoot.Views)
+        {
+            view.loginCard.SetActive(!visible);
+            view.accountCard.SetActive(visible);
+            view.accountUsername.SetTextWithoutNotify("");
+            view.accountEmail.SetTextWithoutNotify("");
+            view.accountPassword.SetTextWithoutNotify("");
+            view.accountCode.SetTextWithoutNotify("");
+        }
+        UpdateAccountForm();
+        SetStatus(!visible ? "请输入账号和密码。" : reset ? "填写已验证的邮箱。" : "填写账号、密码和邮箱。");
+    }
+
+    private void UpdateAccountForm()
+    {
+        foreach (var view in uiRoot.Views)
+        {
+            view.accountTitle.text = resetPassword ? "找回密码" : emailCodeRequested ? "验证注册邮箱" : "注册学生账号";
+            view.accountUsername.transform.parent.gameObject.SetActive(!resetPassword && !emailCodeRequested);
+            view.accountPassword.transform.parent.gameObject.SetActive(!emailCodeRequested || resetPassword);
+            view.accountSendLabel.text = resetPassword || emailCodeRequested ? "获取验证码" : "注册并发送";
+            view.accountConfirmLabel.text = resetPassword ? "重置密码" : "验证邮箱";
+            view.accountConfirm.interactable = resetPassword || emailCodeRequested;
+        }
+    }
+
+    private IEnumerator RequestEmailCode(UiLayoutView view)
+    {
+        if (accountBusy) yield break;
+        accountBusy = true;
+        var email = view.accountEmail.text.Trim();
+        if (!resetPassword && !emailCodeRequested)
+        {
+            var request = new AccountRequest { username = view.accountUsername.text, password = view.accountPassword.text, email = email };
+            yield return Send("/api/auth/register", JsonUtility.ToJson(request), "POST", null, _ =>
+            {
+                emailCodeRequested = true;
+                UpdateAccountForm();
+                foreach (var layout in uiRoot.Views) layout.accountPassword.SetTextWithoutNotify("");
+                SetStatus("请从本地开发收件箱读取验证码。");
+            });
+        }
+        else
+        {
+            var request = new AccountRequest { email = email, purpose = resetPassword ? "reset" : "verify" };
+            yield return Send("/api/auth/email-code", JsonUtility.ToJson(request), "POST", null,
+                _ => SetStatus("若邮箱符合条件，请查看本地开发收件箱。"));
+        }
+        accountBusy = false;
+    }
+
+    private IEnumerator ConfirmEmailCode(UiLayoutView view)
+    {
+        if (accountBusy) yield break;
+        accountBusy = true;
+        var request = new AccountRequest { email = view.accountEmail.text, code = view.accountCode.text, newPassword = view.accountPassword.text };
+        var path = resetPassword ? "/api/auth/reset-password" : "/api/auth/verify-email";
+        yield return Send(path, JsonUtility.ToJson(request), "POST", null, _ =>
+        {
+            accountBusy = false;
+            ShowAccountForm(reset: false, visible: false);
+            SetStatus("操作成功，请登录。");
+        });
+        accountBusy = false;
+    }
+
+    private IEnumerator Logout()
+    {
+        if (sessionEnding || token == null) yield break;
+        yield return Send("/api/auth/logout", null, "POST", token, _ => EndSession("已退出登录。"));
+    }
+
+    private void EndSession(string status)
+    {
+        if (sessionEnding) return;
+        sessionEnding = true;
+        StartCoroutine(ReturnToLogin(status));
+    }
+
+    private IEnumerator ReturnToLogin(string status)
+    {
+        yield return null;
+        StopAllCoroutines();
+        uiTransitionQueued = false;
+        accountBusy = submitting = reviewMutationPending = questionSaving = sessionEnding = false;
+        ShowLogin();
+        SetStatus(status);
+    }
 
     private IEnumerator LoadTeacherData()
     {
@@ -308,7 +436,12 @@ public sealed class ExamClientDemo : MonoBehaviour
                     QueueUi(ShowTeacherHomeWithoutReload);
                 });
             }
-            foreach (var q in teacherQuestions) v.questionList.Add($"#{q.id}　{q.stem}", "单选题");
+            foreach (var q in teacherQuestions)
+            {
+                var editable = q.canEdit && (q.questionType == FillBlank || q.questionType == ProgramQuestion);
+                v.questionList.Add($"#{q.id}　{q.stem}", $"{QuestionTypeName(q.questionType)} · {q.points} 分",
+                    editable ? "编辑" : null, editable ? () => OpenQuestionEditor(q) : (Action)null);
+            }
             foreach (var exam in teacherExams)
             {
                 var selectedExam = exam;
@@ -359,7 +492,7 @@ public sealed class ExamClientDemo : MonoBehaviour
             {
                 var submitted = attemptItem.status == "Submitted";
                 var detail = submitted
-                    ? $"{attemptItem.totalScore} 分　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题　提交于 {attemptItem.submittedAt}"
+                    ? $"{(attemptItem.gradingPending ? "待评分" : $"{attemptItem.totalScore} 分")}　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题　提交于 {attemptItem.submittedAt}"
                     : $"未交卷　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题";
                 v.teacherExamList.Add(attemptItem.studentUsername, detail, submitted ? "查看答卷" : null,
                     submitted ? () => StartCoroutine(LoadTeacherAnswers(exam, attemptItem)) : (Action)null);
@@ -408,12 +541,16 @@ public sealed class ExamClientDemo : MonoBehaviour
     {
         foreach (var v in uiRoot.Views)
         {
+            v.gradeEditor.SetActive(false);
             v.teacherExamList.Clear();
-            v.teacherExamList.Add(attemptItem.studentUsername, $"{exam.title}　总分 {answers.Sum(a => (long)a.points)}/{answers.Sum(a => (long)a.maxPoints)}",
+            var pending = answers.Any(a => a.judgeStatus == "Pending" || (a.judgeStatus == "SystemError" && !a.manuallyGraded));
+            var total = pending ? "待评分" : $"总分 {answers.Sum(a => (long)a.points)}/{answers.Sum(a => (long)a.maxPoints)}";
+            v.teacherExamList.Add(attemptItem.studentUsername, $"{exam.title}　{total}",
                 "返回", () => StartCoroutine(LoadTeacherAttempts(exam)));
+            v.teacherExamList.Add("评测和批改结果", "", "刷新", () => StartCoroutine(LoadTeacherAnswers(exam, attemptItem)));
             foreach (var answer in answers)
             {
-                Action edit = exam.gradesPublished ? null : () => QueueUi(() => ShowScoreChoices(exam, attemptItem, answers, answer));
+                Action edit = exam.gradesPublished || answer.judgeStatus == "Pending" ? null : () => QueueUi(() => ShowScoreChoices(exam, attemptItem, answers, answer));
                 AddReviewAnswer(v.teacherExamList, answer, edit);
             }
         }
@@ -421,6 +558,25 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private void ShowScoreChoices(TeacherExamDto exam, TeacherAttemptDto attemptItem, ReviewAnswerDto[] answers, ReviewAnswerDto answer)
     {
+        if (answer.questionType == FillBlank || answer.questionType == ProgramQuestion)
+        {
+            foreach (var view in uiRoot.Views)
+            {
+                view.gradeEditor.SetActive(true);
+                view.gradeHint.text = $"第 {answer.questionNumber} 题 · 人工批改（0–{answer.maxPoints} 分）";
+                view.gradePoints.SetTextWithoutNotify(answer.points.ToString(CultureInfo.InvariantCulture));
+                view.gradeFeedback.SetTextWithoutNotify(answer.feedback ?? "");
+                view.saveGrade.onClick.RemoveAllListeners();
+                view.saveGrade.onClick.AddListener(() =>
+                {
+                    if (!int.TryParse(view.gradePoints.text, out var points)) { SetStatus("请输入有效整数分值。"); return; }
+                    StartCoroutine(SaveTeacherScore(exam, attemptItem, answer, points, view.gradeFeedback.text));
+                });
+                view.closeGradeEditor.onClick.RemoveAllListeners();
+                view.closeGradeEditor.onClick.AddListener(() => QueueUi(() => ShowTeacherAnswers(exam, attemptItem, answers)));
+            }
+            return;
+        }
         foreach (var v in uiRoot.Views)
         {
             v.teacherExamList.Clear();
@@ -431,12 +587,12 @@ public sealed class ExamClientDemo : MonoBehaviour
         }
     }
 
-    private IEnumerator SaveTeacherScore(TeacherExamDto exam, TeacherAttemptDto attemptItem, ReviewAnswerDto answer, int points)
+    private IEnumerator SaveTeacherScore(TeacherExamDto exam, TeacherAttemptDto attemptItem, ReviewAnswerDto answer, int points, string feedback = null)
     {
         if (reviewMutationPending) yield break;
         reviewMutationPending = true;
         var session = token;
-        var request = JsonUtility.ToJson(new GradeAnswerRequest { points = points });
+        var request = JsonUtility.ToJson(new GradeAnswerRequest { points = points, feedback = feedback });
         yield return Send($"/api/teacher/attempts/{attemptItem.id}/answers/{answer.questionId}/grade", request, "POST", session, _ =>
         {
             if (session != token) return;
@@ -451,6 +607,29 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private static void AddReviewAnswer(UiList list, ReviewAnswerDto answer, Action edit = null)
     {
+        if (answer.questionType == FillBlank || answer.questionType == ProgramQuestion)
+        {
+            var detailText = new StringBuilder(answer.stem);
+            detailText.Append("\n").Append(answer.questionType == ProgramQuestion ? "提交代码" : "作答").Append("\n")
+                .Append(string.IsNullOrWhiteSpace(answer.answerText) ? "未作答" : answer.answerText);
+            if (answer.questionType == ProgramQuestion)
+            {
+                detailText.Append("\n评测结果 ").Append(JudgeLabel(answer.judgeStatus));
+                if (answer.judgeStatus is not (null or "" or "Pending" or "SystemError"))
+                    detailText.Append(" · 自动得分 ").Append(answer.automaticPoints);
+                foreach (var item in answer.testResults ?? Array.Empty<CaseResultDto>())
+                    detailText.Append("\n用例 ").Append(item.number).Append(" · ").Append(JudgeLabel(item.status)).Append(" · ").Append(item.points).Append(" 分");
+            }
+            else if (answer.acceptedAnswers is { Length: > 0 })
+                detailText.Append("\n可接受答案 ").Append(string.Join(" / ", answer.acceptedAnswers));
+            if (answer.manuallyGraded) detailText.Append("\n教师评分 ").Append(answer.points).Append(" 分");
+            if (!string.IsNullOrWhiteSpace(answer.feedback)) detailText.Append("\n评语 ").Append(answer.feedback);
+            var scoreText = answer.judgeStatus == "Pending" || (answer.judgeStatus == "SystemError" && !answer.manuallyGraded)
+                ? "待评分" : $"{answer.points}/{answer.maxPoints}";
+            list.AddExpanded($"第 {answer.questionNumber:00} 题　{QuestionTypeName(answer.questionType)}　{scoreText}",
+                detailText.ToString(), edit == null ? null : "人工批改", edit);
+            return;
+        }
         var options = new[] { answer.optionA, answer.optionB, answer.optionC, answer.optionD };
         var selected = answer.selectedOption is >= 1 and <= 4 ? ((char)('A' + answer.selectedOption - 1)).ToString() : "未答";
         var key = answer.correctOption is >= 1 and <= 4 ? $"　预设答案 {(char)('A' + answer.correctOption - 1)}" : "";
@@ -486,10 +665,13 @@ public sealed class ExamClientDemo : MonoBehaviour
         if (string.IsNullOrWhiteSpace(title)) { SetStatus("请输入考试名称。"); yield break; }
         if (questionIds.Length == 0) { SetStatus("请至少填写一道题目 ID。"); yield break; }
         if (classIds == null && ParseIdsOrNull(studentText) == null) { SetStatus("请先选择班级，或填写学生 ID。"); yield break; }
-        var start = DateTimeOffset.UtcNow.AddMinutes(ParseInt(delayText));
-        var duration = ParseInt(durationText);
-        var request = new ExamCreateRequest { title = title.Trim(), questionIds = questionIds, studentIds = ParseIdsOrNull(studentText), classIds = classIds, startAt = start.ToString("O"), endAt = duration > 0 ? start.AddMinutes(duration).ToString("O") : null };
-        SetStatus($"正在发布考试（班级：{(classIds == null ? "无" : string.Join(",", classIds))}，开始：{start:MM-dd HH:mm}）…");
+        var delay = ParseInt(delayText);
+        var request = new ExamCreateRequest
+        {
+            title = title.Trim(), questionIds = questionIds, studentIds = ParseIdsOrNull(studentText), classIds = classIds,
+            startDelayMinutes = delay, durationMinutes = ParseInt(durationText)
+        };
+        SetStatus(delay == 0 ? "正在发布考试，立即开放…" : $"正在发布考试，{delay} 分钟后开放…");
         yield return Send("/api/teacher/exams", JsonUtility.ToJson(request), "POST", token, _ => { SetStatus("考试创建成功。"); StartCoroutine(LoadTeacherData()); });
     }
 
@@ -597,9 +779,27 @@ public sealed class ExamClientDemo : MonoBehaviour
         });
     }
 
-    private IEnumerator Send(string path, string json, string method, string bearer, Action<string> success)
+    private IEnumerator Send(string path, string json, string method, string bearer, Action<string> success, Action<long> failure = null)
     {
-        using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + path, method); if (json != null) { request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json)); request.SetRequestHeader("Content-Type", "application/json"); } request.downloadHandler = new DownloadHandlerBuffer(); request.timeout = 5; if (!string.IsNullOrEmpty(bearer)) request.SetRequestHeader("Authorization", "Bearer " + bearer); yield return request.SendWebRequest(); if (request.result == UnityWebRequest.Result.Success) success?.Invoke(request.downloadHandler.text); else SetStatus($"请求失败（{request.responseCode}）：{request.downloadHandler?.text ?? request.error}");
+        using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + path, method);
+        if (json != null)
+        {
+            request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
+            request.SetRequestHeader("Content-Type", "application/json");
+        }
+        request.downloadHandler = new DownloadHandlerBuffer();
+        request.timeout = 5;
+        if (!string.IsNullOrEmpty(bearer)) request.SetRequestHeader("Authorization", "Bearer " + bearer);
+        yield return request.SendWebRequest();
+        if (bearer != null && (bearer != token || sessionEnding)) yield break;
+        if (request.result == UnityWebRequest.Result.Success)
+        {
+            success?.Invoke(request.downloadHandler.text);
+            yield break;
+        }
+        SetStatus($"请求失败（{request.responseCode}）：{request.downloadHandler?.text ?? request.error}");
+        if (request.responseCode == 401 && bearer != null) EndSession("登录已失效。请重新登录以恢复答卷。");
+        failure?.Invoke(request.responseCode);
     }
 
     private bool uiTransitionQueued;
@@ -649,20 +849,26 @@ public sealed class ExamClientDemo : MonoBehaviour
         examDraft = new ExamDraftFile(baseUrl, signedInName, activeExam.id, attempt.id);
         nextAnswerRevision = attemptQuestions.Length == 0 ? 0 : attemptQuestions.Max(question => question.revision);
         pendingAnswers.Clear();
+        var hadConflict = false;
         try
         {
             foreach (var pending in examDraft.Read())
             {
                 var question = attemptQuestions.FirstOrDefault(item => item.id == pending.questionId);
-                if (question == null || pending.selectedOption is < 1 or > 4) continue;
+                if (question == null || (IsTextQuestion(question) ? pending.selectedOption != 0 : pending.selectedOption is < 1 or > 4)) continue;
                 nextAnswerRevision = Math.Max(nextAnswerRevision, Math.Max(pending.revision, question.revision));
                 if (pending.revision > question.revision)
                 {
                     question.selectedOption = pending.selectedOption;
+                    question.answerText = pending.answerText;
                     question.revision = pending.revision;
                     pendingAnswers[pending.questionId] = pending;
                 }
+                else if (pending.selectedOption != question.selectedOption ||
+                    (IsTextQuestion(question) && !string.Equals(pending.answerText ?? "", question.answerText ?? "", StringComparison.Ordinal) &&
+                     !(string.IsNullOrWhiteSpace(pending.answerText) && string.IsNullOrWhiteSpace(question.answerText)))) hadConflict = true;
             }
+            if (hadConflict) SetStatus("草稿与服务器答案冲突，已显示服务器答案，请核对后再交卷。");
             WriteDraft();
         }
         catch (Exception exception) { SetStatus("本地答案草稿损坏，已忽略：" + exception.Message); }
@@ -703,17 +909,19 @@ public sealed class ExamClientDemo : MonoBehaviour
             yield break;
         }
         using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + $"/api/exam-attempts/{attempt.id}/answers", "POST");
-        request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(new AnswerRequest { questionId = pending.questionId, selectedOption = pending.selectedOption, revision = pending.revision })));
+        request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(new AnswerRequest { questionId = pending.questionId, selectedOption = pending.selectedOption, revision = pending.revision, answerText = pending.answerText })));
         request.downloadHandler = new DownloadHandlerBuffer();
         request.timeout = 5;
         request.SetRequestHeader("Content-Type", "application/json");
-        if (!string.IsNullOrEmpty(token)) request.SetRequestHeader("Authorization", "Bearer " + token);
+        var bearer = token;
+        if (!string.IsNullOrEmpty(bearer)) request.SetRequestHeader("Authorization", "Bearer " + bearer);
         yield return request.SendWebRequest();
         if (request.result == UnityWebRequest.Result.Success)
         {
             completed?.Invoke(true);
             yield break;
         }
+        if (request.responseCode == 401 && bearer == token) EndSession("登录已失效。请重新登录以恢复答卷。");
         if (request.responseCode == 409) yield return RefreshConflictingAnswer(pending);
         completed?.Invoke(false);
     }
@@ -770,25 +978,28 @@ public sealed class ExamClientDemo : MonoBehaviour
 
     private static DateTimeOffset? ParseDate(string value) => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
 
-    [Serializable] private sealed class LoginRequest { public string username; public string password; }
+    [Serializable] private sealed class AccountRequest { public string username, password, email, purpose, code, newPassword; }
     [Serializable] private sealed class AuthDto { public string token; public string username; public string role; }
     [Serializable] private sealed class ClassCreateRequest { public string name; }
     [Serializable] private sealed class ClassMemberRequest { public string[] usernames; }
-    [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public string startAt; public string endAt; }
-    [Serializable] private sealed class AnswerRequest { public long questionId; public int selectedOption; public long revision; }
+    [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public int startDelayMinutes; public int durationMinutes; }
+    [Serializable] private sealed class AnswerRequest { public long questionId; public int selectedOption; public long revision; public string answerText; }
     [Serializable] private sealed class AttemptDto { public long id; public long examId; public string status; public int totalScore; public string endAt; public string serverNow; }
-    [Serializable] private sealed class QuestionDto { public long id; public string stem; }
-    [Serializable] private sealed class AttemptQuestionDto { public long id; public string stem; public string optionA; public string optionB; public string optionC; public string optionD; public int selectedOption; public long revision; }
+    [Serializable] private sealed class QuestionDto { public long id; public string stem, questionType, visibility; public int points; public bool isPublished, canEdit; public DefinitionDto definition; }
+    [Serializable] private sealed class AttemptQuestionDto { public long id; public string stem; public string optionA; public string optionB; public string optionC; public string optionD, questionType; public int selectedOption; public long revision; public string answerText; }
     [Serializable] private sealed class ExamDto { public long id; public string title; public int questionCount; public string startAt; public string endAt; public string attemptStatus; public string serverNow; public long attemptId; }
     [Serializable] private sealed class ClassDto { public long id; public string name; public int memberCount; }
     [Serializable] private sealed class TeacherExamDto { public long id; public string title; public int questionCount; public int assignmentCount; public string endAt; public bool gradesPublished; public bool hasEnded; }
-    [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; }
-    [Serializable] private sealed class GradeAnswerRequest { public int points; }
+    [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; public bool gradingPending; }
+    [Serializable] private sealed class GradeAnswerRequest { public int points; public string feedback; }
     [Serializable] private sealed class ReviewAnswerDto
     {
         public long questionId;
         public int questionNumber, selectedOption, correctOption, points, maxPoints;
-        public string stem, optionA, optionB, optionC, optionD;
+        public string stem, optionA, optionB, optionC, optionD, questionType, answerText, feedback, judgeStatus;
+        public int automaticPoints;
+        public CaseResultDto[] testResults;
+        public string[] acceptedAnswers;
         public bool manuallyGraded;
     }
     [Serializable] private sealed class GradeDto { public long attemptId; public string examTitle; public int totalScore; public string submittedAt; }
