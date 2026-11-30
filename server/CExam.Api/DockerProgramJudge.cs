@@ -42,6 +42,19 @@ public sealed class DockerProgramJudge
         cat /work/output
         """;
 
+    public async Task<bool> CanRunAsync(CancellationToken ct)
+    {
+        try
+        {
+            var result = await ExecuteDockerAsync(["image", "inspect", "--format", "{{.Id}}", Image],
+                null, 128, TimeSpan.FromSeconds(5), ct);
+            return result.ExitCode == 0;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
     public async Task<ProgramJudgment> EvaluateAsync(ProgramJudgeJob job, CancellationToken ct)
     {
         var tests = job.Definition.TestCases!;

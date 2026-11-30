@@ -13,10 +13,11 @@ var localAccounts = new LocalAccountOptions(builder.Configuration["Accounts:Loca
 builder.Services.AddSingleton(localAccounts);
 builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher>();
 builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
-builder.Services.AddSingleton(services => new ExamStore(connectionString,
+builder.Services.AddSingleton(services => new ExamDatabase(connectionString,
     services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+builder.Services.AddSingleton(services => new ExamStore(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new AccountStore(connectionString,
-    services.GetRequiredService<ExamStore>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
+    services.GetRequiredService<ExamDatabase>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
     services.GetRequiredService<IDataProtectionProvider>()));
 builder.Services.AddAuthentication(AccountAuthentication.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, AccountAuthentication>(AccountAuthentication.SchemeName, _ => { });
@@ -43,7 +44,7 @@ app.MapAccounts();
 var api = app.MapGroup("/api").RequireAuthorization();
 var teacher = api.MapGroup("/teacher").RequireAuthorization("Teacher");
 
-app.MapGet("/health", async (HealthOptions options, ILogger<Program> logger, CancellationToken cancellationToken) =>
+app.MapGet("/health", async (HealthOptions options, ExamDatabase database, ILogger<Program> logger, CancellationToken cancellationToken) =>
 {
     try
     {
@@ -51,6 +52,7 @@ app.MapGet("/health", async (HealthOptions options, ILogger<Program> logger, Can
         await connection.OpenAsync(cancellationToken);
         await using var command = new MySqlCommand("SELECT 1", connection);
         await command.ExecuteScalarAsync(cancellationToken);
+        await database.EnsureReadyAsync(cancellationToken);
         return Results.Ok(new { status = "ok", database = "ok" });
     }
     catch (Exception exception) when (exception is MySqlException or InvalidOperationException or ArgumentException)
@@ -60,6 +62,16 @@ app.MapGet("/health", async (HealthOptions options, ILogger<Program> logger, Can
             new { status = "degraded", database = "unavailable" },
             statusCode: StatusCodes.Status503ServiceUnavailable);
     }
+});
+
+app.MapGet("/health/judge", async (IConfiguration configuration, DockerProgramJudge judge, CancellationToken ct) =>
+{
+    if (!configuration.GetValue<bool>("Judge:Enabled"))
+        return Results.Json(new { status = "disabled" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    return await judge.CanRunAsync(ct)
+        ? Results.Ok(new { status = "ready" })
+        : Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
 });
 
 teacher.MapGet("/questions", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
@@ -176,13 +188,13 @@ api.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationT
 
 api.MapPost("/exams/{id:long}/start", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    var attempt = await store.StartAttemptAsync(user.UserId(), id, cancellationToken);
+    var attempt = await store.StartAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
     return attempt is null ? Results.NotFound() : Results.Ok(attempt);
 });
 
 api.MapGet("/exam-attempts/{id:long}", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    var attempt = await store.GetAttemptAsync(user.UserId(), id, cancellationToken);
+    var attempt = await store.GetAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
     return attempt is null ? Results.NotFound() : Results.Ok(attempt);
 });
 
@@ -196,20 +208,23 @@ api.MapPost("/exam-attempts/{id:long}/answers", async (long id, ExamAnswerReques
 {
     if (request.AnswerText?.Length > ExamQuestionTypes.MaxCodeCharacters || request.SelectedOption is < 0 or > 4)
         return Results.BadRequest(new { message = "选项或文本答案超出有效范围。" });
-    if (request.Revision is <= 0) return Results.BadRequest(new { message = "答案版本必须为正整数。" });
-    return await store.SaveExamAnswerAsync(user.UserId(), id, request, cancellationToken) switch
+    if (request.Revision is null or <= 0) return Results.BadRequest(new { message = "答案版本必须为正整数。" });
+    return await store.SaveExamAnswerAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, request, cancellationToken) switch
     {
         ExamAnswerSave.Saved => Results.Ok(),
         ExamAnswerSave.Invalid => Results.BadRequest(new { message = "答案格式不符合题型。" }),
-        ExamAnswerSave.Stale => Results.Conflict(new { message = "服务器已有相同或更新的答案版本。" }),
+        ExamAnswerSave.Stale => Results.Conflict(new { code = "stale_revision", message = "服务器已有相同或更新的答案版本。" }),
+        ExamAnswerSave.SessionChanged => Results.Conflict(new { code = "attempt_session_changed", message = "当前登录会话没有答卷写入权限，请从考试列表重新进入。" }),
         _ => Results.NotFound()
     };
 });
 
 api.MapPost("/exam-attempts/{id:long}/submit", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
-    var result = await store.SubmitAttemptAsync(user.UserId(), id, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(result);
+    var submission = await store.SubmitAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
+    if (submission.SessionChanged)
+        return Results.Conflict(new { code = "attempt_session_changed", message = "当前登录会话没有答卷写入权限，请从考试列表重新进入。" });
+    return submission.Result is null ? Results.NotFound() : Results.Ok(submission.Result);
 });
 
 api.MapGet("/grades", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>

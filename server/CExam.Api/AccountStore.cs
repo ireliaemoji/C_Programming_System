@@ -7,7 +7,7 @@ using MySqlConnector;
 
 public sealed class AccountStore(
     string connectionString,
-    ExamStore exams,
+    ExamDatabase database,
     IPasswordHasher<UserRecord> passwords,
     IDataProtectionProvider protection)
 {
@@ -174,7 +174,7 @@ public sealed class AccountStore(
 
     private async Task<MySqlConnection> OpenAsync(CancellationToken ct)
     {
-        await exams.EnsureSchemaAsync(ct);
+        await database.EnsureReadyAsync(ct);
         var connection = new MySqlConnection(connectionString);
         try
         {
@@ -204,7 +204,7 @@ public sealed class AccountStore(
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static byte[] HashToken(string token) => SHA256.HashData(Convert.FromHexString(token));
+    internal static byte[] HashToken(string token) => SHA256.HashData(Convert.FromHexString(token));
     private static byte[] CodeDigest(long userId, string purpose, string code) =>
         SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{userId}:{purpose}:{code}")));
 }

@@ -298,3 +298,11 @@ Unity 报告在 Canvas rebuild loop 内移除 `Placeholder`。原因是按钮回
 ## 2026-11-30 混合考试与 C 程序评测
 
 在账户阶段基础上完成版本 003、填空与程序题型、答案草稿、单 Worker 隔离评测、自动分和人工批改，以及 Unity 出题、混合发卷、作答、批改与成绩回看。B 机统一交接见 [验收任务](tasks/2026-11-30-B-combined-exam-acceptance.md)。
+
+## 2026-11-30 客户端与服务端设计审查
+
+对 `4738c96` 静态核对客户端类、服务端职责、数据结构和需求覆盖，编写 [设计审查](design/client-server-design-review.md)。已有 A 机运行结果沿用原记录，新增边界问题待运行复验。
+
+## 2026-11-30 答卷写入接管和运行边界调整
+
+用户确认实施设计审查修改。新增迁移 004、答卷写入会话、必填 revision、Unity 单调时钟及统一 HTTP 发送路径。数据库准备独立为 `ExamDatabase`，数据库和评测独立检查。A 机验证和待复验范围见 [答卷接管验收](validation/2026-11-30-A-attempt-takeover.md)。

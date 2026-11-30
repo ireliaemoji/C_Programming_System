@@ -21,9 +21,9 @@ public sealed record TeacherAttemptRecord(long Id, long ExamId, string StudentUs
 public sealed record ReviewAnswerRecord(long QuestionId, int QuestionNumber, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int SelectedOption, int CorrectOption, int Points, int MaxPoints, bool ManuallyGraded, string QuestionType, string? AnswerText, int? AutomaticPoints, string? Feedback, string? JudgeStatus, IReadOnlyList<ProgramCaseResult>? TestResults, IReadOnlyList<string>? AcceptedAnswers);
 public sealed record GradeAnswerRequest(int? Points, string? Feedback = null);
 public sealed record GradeAnswerResult(int TotalScore);
-public sealed record AttemptRecord(long Id, long ExamId, string Status, int? TotalScore, DateTime? EndAt, DateTime ServerNow);
+public sealed record AttemptRecord(long Id, long ExamId, string Status, int? TotalScore, DateTime? EndAt, DateTime ServerNow, bool CanWrite);
 public sealed record AttemptQuestionRecord(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int? SelectedOption, long Revision, string QuestionType, string? AnswerText);
 public sealed record ExamAnswerRequest(long QuestionId, int SelectedOption = 0, long? Revision = null, string? AnswerText = null);
-public enum ExamAnswerSave { Saved, Unavailable, Stale, Invalid }
+public enum ExamAnswerSave { Saved, Unavailable, Stale, Invalid, SessionChanged }
 public sealed record AttemptResult(long AttemptId, long ExamId);
 public sealed record AuthResponse(string Token, string Username, string Role);

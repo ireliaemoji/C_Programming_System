@@ -33,8 +33,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private Coroutine autoSave;
     private ExamDraftFile examDraft;
     private long nextAnswerRevision;
-    private DateTimeOffset? serverNow;
-    private TimeSpan serverClockOffset;
+    private readonly ExamClock examClock = new();
     private bool refreshingExpiredAttempt;
     private float nextExpiredRefresh;
     private bool DeadlineReached => activeEnd.HasValue && CurrentServerTime >= activeEnd.Value;
@@ -151,7 +150,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private void ShowLogin()
     {
         StopAutoSave();
-        activeExam = null; attempt = null; activeEnd = null; startingExam = false; examDraft = null; serverNow = null; serverClockOffset = TimeSpan.Zero; refreshingExpiredAttempt = false;
+        activeExam = null; attempt = null; activeEnd = null; startingExam = false; examDraft = null; examClock.Reset(); refreshingExpiredAttempt = false;
         token = role = signedInName = null;
         ShowPage(UiPage.Login);
         ShowAccountForm(reset: false, visible: false);
@@ -268,7 +267,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 SetStatus("交卷成功，成绩将在教师开放后显示。");
                 activeExam = null;
                 QueueUi(ShowStudentHome);
-            });
+            }, code => { if (code == 409) LeaveTakenOverAttempt(); });
         }
         else if (activeExam != null && !DeadlineReached && pendingAnswers.Count != 0)
         {
@@ -403,6 +402,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     {
         yield return null;
         StopAllCoroutines();
+        pendingUiActions.Clear();
         uiTransitionQueued = false;
         accountBusy = submitting = reviewMutationPending = questionSaving = sessionEnding = false;
         ShowLogin();
@@ -647,12 +647,14 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         try { bytes = File.ReadAllBytes(path); } catch (Exception exception) { SetStatus("读取题库文件失败：" + exception.Message); yield break; }
         var form = new List<IMultipartFormSection> { new MultipartFormFileSection("file", bytes, Path.GetFileName(path), "text/csv") };
         using var request = UnityWebRequest.Post(baseUrl.TrimEnd('/') + "/api/teacher/questions/import", form);
-        request.SetRequestHeader("Authorization", "Bearer " + token);
-        yield return request.SendWebRequest();
-        if (request.result != UnityWebRequest.Result.Success) { SetStatus($"题库导入失败（{request.responseCode}）：{request.downloadHandler?.text ?? request.error}"); yield break; }
-        var result = JsonUtility.FromJson<ImportResult>(request.downloadHandler.text);
-        SetStatus($"题库导入成功：{result.imported} 道题。正在刷新题库…");
-        yield return LoadTeacherData();
+        var uploaded = false;
+        yield return SendRequest(request, token, response =>
+        {
+            var result = JsonUtility.FromJson<ImportResult>(response);
+            SetStatus($"题库导入成功：{result.imported} 道题。正在刷新题库…");
+            uploaded = true;
+        });
+        if (uploaded) yield return LoadTeacherData();
     }
 
     private IEnumerator CreateClass(string name) { yield return Send("/api/teacher/classes", JsonUtility.ToJson(new ClassCreateRequest { name = name }), "POST", token, _ => { SetStatus("班级创建成功。"); StartCoroutine(LoadTeacherData()); }); }
@@ -675,7 +677,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         yield return Send("/api/teacher/exams", JsonUtility.ToJson(request), "POST", token, _ => { SetStatus("考试创建成功。"); StartCoroutine(LoadTeacherData()); });
     }
 
-    private IEnumerator LoadExams() { yield return Send("/api/exams", null, "GET", token, response => { exams.Clear(); exams.AddRange(JsonUtility.FromJson<ExamEnvelope>($"{{\"items\":{response}}}").items ?? Array.Empty<ExamDto>()); serverNow = ParseDate(exams.FirstOrDefault()?.serverNow); UpdateServerClockOffset(); SetStatus($"已获取 {exams.Count} 场考试。"); QueueUi(ShowStudentHomeWithoutReload); }); }
+    private IEnumerator LoadExams() { yield return Send("/api/exams", null, "GET", token, response => { exams.Clear(); exams.AddRange(JsonUtility.FromJson<ExamEnvelope>($"{{\"items\":{response}}}").items ?? Array.Empty<ExamDto>()); examClock.Calibrate(ParseDate(exams.FirstOrDefault()?.serverNow)); SetStatus($"已获取 {exams.Count} 场考试。"); QueueUi(ShowStudentHomeWithoutReload); }); }
     private void ShowStudentHomeWithoutReload()
     {
         foreach (var v in uiRoot.Views)
@@ -711,7 +713,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         {
             startingExam = false;
             attempt = JsonUtility.FromJson<AttemptDto>(response);
-            serverNow = ParseDate(attempt.serverNow); UpdateServerClockOffset();
+            examClock.Calibrate(ParseDate(attempt.serverNow));
             if (string.Equals(attempt.status, "Submitted", StringComparison.OrdinalIgnoreCase))
             {
                 examDraft = new ExamDraftFile(baseUrl, signedInName, activeExam.id, attempt.id);
@@ -720,7 +722,8 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 activeExam = null;
                 QueueUi(() => ShowPage(UiPage.Exams));
             }
-            else StartCoroutine(LoadAttemptQuestions());
+            else if (attempt.canWrite) StartCoroutine(LoadAttemptQuestions());
+            else LeaveTakenOverAttempt();
         });
         // Send reports API failures through the status label. Clear the
         // transient state so the user can retry another exam.
@@ -788,33 +791,40 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             request.SetRequestHeader("Content-Type", "application/json");
         }
         request.downloadHandler = new DownloadHandlerBuffer();
-        request.timeout = 5;
-        if (!string.IsNullOrEmpty(bearer)) request.SetRequestHeader("Authorization", "Bearer " + bearer);
-        yield return request.SendWebRequest();
+        yield return SendRequest(request, bearer, success, failure);
+    }
+
+    private IEnumerator SendRequest(UnityWebRequest request, string bearer, Action<string> success, Action<long> failure = null, bool showError = true)
+    {
+        yield return ExamHttpTransport.Send(request, bearer);
         if (bearer != null && (bearer != token || sessionEnding)) yield break;
         if (request.result == UnityWebRequest.Result.Success)
         {
             success?.Invoke(request.downloadHandler.text);
             yield break;
         }
-        SetStatus($"请求失败（{request.responseCode}）：{request.downloadHandler?.text ?? request.error}");
+        if (showError) SetStatus($"请求失败（{request.responseCode}）：{request.downloadHandler?.text ?? request.error}");
         if (request.responseCode == 401 && bearer != null) EndSession("登录已失效。请重新登录以恢复答卷。");
         failure?.Invoke(request.responseCode);
     }
 
+    private readonly Queue<Action> pendingUiActions = new();
     private bool uiTransitionQueued;
     private void QueueUi(Action action)
     {
+        pendingUiActions.Enqueue(action);
         if (uiTransitionQueued) return;
         uiTransitionQueued = true;
-        StartCoroutine(ApplyUiNextFrame(action));
+        StartCoroutine(ApplyUiNextFrame());
     }
 
-    private IEnumerator ApplyUiNextFrame(Action action)
+    private IEnumerator ApplyUiNextFrame()
     {
         yield return null;
-        uiTransitionQueued = false;
-        action();
+        var count = pendingUiActions.Count;
+        for (var index = 0; index < count; index++) pendingUiActions.Dequeue()();
+        uiTransitionQueued = pendingUiActions.Count > 0;
+        if (uiTransitionQueued) StartCoroutine(ApplyUiNextFrame());
     }
 
     private void SetStatus(string value) => uiRoot.SetStatus(value);
@@ -837,12 +847,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private static int ParseInt(string value) => int.TryParse(value, out var result) ? Mathf.Max(0, result) : 0;
     private static long[] ParseIds(string value) => value.Split(',').Select(x => long.TryParse(x.Trim(), out var id) ? id : 0).Where(x => x > 0).Distinct().ToArray();
     private static long[] ParseIdsOrNull(string value) { var ids = ParseIds(value); return ids.Length == 0 ? null : ids; }
-    private DateTimeOffset CurrentServerTime => DateTimeOffset.UtcNow + serverClockOffset;
-
-    private void UpdateServerClockOffset()
-    {
-        if (serverNow.HasValue) serverClockOffset = serverNow.Value - DateTimeOffset.UtcNow;
-    }
+    private DateTimeOffset CurrentServerTime => examClock.Now;
 
     private void LoadDraft()
     {
@@ -911,19 +916,17 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + $"/api/exam-attempts/{attempt.id}/answers", "POST");
         request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(new AnswerRequest { questionId = pending.questionId, selectedOption = pending.selectedOption, revision = pending.revision, answerText = pending.answerText })));
         request.downloadHandler = new DownloadHandlerBuffer();
-        request.timeout = 5;
         request.SetRequestHeader("Content-Type", "application/json");
-        var bearer = token;
-        if (!string.IsNullOrEmpty(bearer)) request.SetRequestHeader("Authorization", "Bearer " + bearer);
-        yield return request.SendWebRequest();
-        if (request.result == UnityWebRequest.Result.Success)
+        var saved = false;
+        long responseCode = 0;
+        yield return SendRequest(request, token, _ => saved = true, code => responseCode = code, showError: false);
+        if (responseCode == 409)
         {
-            completed?.Invoke(true);
-            yield break;
+            var error = JsonUtility.FromJson<ApiErrorDto>(request.downloadHandler.text);
+            if (error?.code == "attempt_session_changed") LeaveTakenOverAttempt();
+            else yield return RefreshConflictingAnswer(pending);
         }
-        if (request.responseCode == 401 && bearer == token) EndSession("登录已失效。请重新登录以恢复答卷。");
-        if (request.responseCode == 409) yield return RefreshConflictingAnswer(pending);
-        completed?.Invoke(false);
+        completed?.Invoke(saved);
     }
 
     private IEnumerator RefreshConflictingAnswer(PendingExamAnswer pending)
@@ -960,8 +963,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         {
             if (attempt != requestedAttempt || activeExam == null) return;
             var latest = JsonUtility.FromJson<AttemptDto>(response);
-            serverNow = ParseDate(latest.serverNow);
-            UpdateServerClockOffset();
+            examClock.Calibrate(ParseDate(latest.serverNow));
             activeEnd = ParseDate(latest.endAt) ?? activeEnd;
             if (latest.status == "Submitted")
             {
@@ -972,19 +974,30 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 QueueUi(ShowStudentHome);
             }
             else if (DeadlineReached) SetStatus("考试已到截止时间，服务器正在完成交卷。");
+            else if (!latest.canWrite) LeaveTakenOverAttempt();
             else canWrite?.Invoke(latest.status == "InProgress");
         });
     }
 
+    private void LeaveTakenOverAttempt()
+    {
+        if (activeExam == null) return;
+        activeExam = null;
+        examDraft = null;
+        SetStatus("当前会话已失去答卷写入权限。本地未同步草稿已保留。");
+        QueueUi(ShowExamList);
+    }
+
     private static DateTimeOffset? ParseDate(string value) => DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
 
+    [Serializable] private sealed class ApiErrorDto { public string code; }
     [Serializable] private sealed class AccountRequest { public string username, password, email, purpose, code, newPassword; }
     [Serializable] private sealed class AuthDto { public string token; public string username; public string role; }
     [Serializable] private sealed class ClassCreateRequest { public string name; }
     [Serializable] private sealed class ClassMemberRequest { public string[] usernames; }
     [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public int startDelayMinutes; public int durationMinutes; }
     [Serializable] private sealed class AnswerRequest { public long questionId; public int selectedOption; public long revision; public string answerText; }
-    [Serializable] private sealed class AttemptDto { public long id; public long examId; public string status; public int totalScore; public string endAt; public string serverNow; }
+    [Serializable] private sealed class AttemptDto { public long id; public long examId; public string status; public int totalScore; public string endAt; public string serverNow; public bool canWrite; }
     [Serializable] private sealed class QuestionDto { public long id; public string stem, questionType, visibility; public int points; public bool isPublished, canEdit; public DefinitionDto definition; }
     [Serializable] private sealed class AttemptQuestionDto { public long id; public string stem; public string optionA; public string optionB; public string optionC; public string optionD, questionType; public int selectedOption; public long revision; public string answerText; }
     [Serializable] private sealed class ExamDto { public long id; public string title; public int questionCount; public string startAt; public string endAt; public string attemptStatus; public string serverNow; public long attemptId; }

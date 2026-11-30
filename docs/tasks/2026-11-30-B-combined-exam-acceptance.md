@@ -1,10 +1,18 @@
 # B 机统一验收 账户与混合考试
 
-本阶段同时验收账户迁移、会话、填空题、程序设计题、隔离评测和教师批改。B 机以交接时的 Git 提交为准，使用自己的隔离工程、MySQL 和合成账号。把实际提交、Unity、.NET、Docker 版本和结果写入 [验收模板](../validation/template.md)。
+本阶段同时验收账户迁移、答卷接管、填空题、程序设计题、隔离评测和教师批改。B 机以交接时的 Git 提交为准，使用自己的隔离工程、MySQL 和合成账号。把实际提交、Unity、.NET、Docker 版本和结果写入 [验收模板](../validation/template.md)。
 
 ## 接收验收版本
 
-如果收到 Git bundle，在 B 机仓库中运行以下命令。前置提交 `4d7c946` 已在原远端 main。
+从远端取得验收分支，记录 `FETCH_HEAD` 对应的提交。Unity 客户端和 API 应来自同一提交。
+
+```powershell
+git fetch origin refs/heads/codex/combined-exam-acceptance
+git switch --detach FETCH_HEAD
+git log -1 --oneline
+```
+
+离线交接也可使用 Git bundle。前置提交 `4d7c946` 已在远端 main。
 
 ```powershell
 git fetch origin main
@@ -17,9 +25,15 @@ git log -1 --oneline
 ## 启动与账户
 
 1. 分别准备空库和由上一交付版本生成的合成旧库。用 `powershell -ExecutionPolicy Bypass -File tools/start-local.ps1` 启动新版 API，首次启动会拉取固定 GCC 镜像。旧 API 若占用端口，先在 B 机结束旧测试进程或使用独立端口。
-2. 核对迁移 002、003 在每个库中各执行一次。旧库用户 ID、角色、带前导零的账号、班级、试卷、答卷和成绩仍可访问。
+2. 核对迁移 002、003、004 在每个库中各执行一次。`/health` 验证数据库及结构就绪，`/health/judge` 单独检查评测配置和固定镜像。旧库用户 ID、角色、带前导零的账号、班级、试卷、答卷和成绩仍可访问。
 3. 执行 `powershell -ExecutionPolicy Bypass -File tools/test-accounts.ps1` 和 `powershell -ExecutionPolicy Bypass -File tools/test-business-boundaries.ps1`。用 `.local/mail-outbox` 的合成验证码在 Unity 验证注册、退出、找回密码和重新登录。
 4. 保持 Unity 运行，在未截止考试中停止并重启 B 机测试 API。确认客户端补传草稿并能交卷。覆盖失效会话后重新登录，再进入同一答卷。
+
+## 双设备接管和离线计时
+
+1. 使用同一学生账号在设备 A 和设备 B 分别登录。A 先进入限时考试，保存一道题。B 从考试列表进入同一考试，确认答卷 ID 和已保存答案相同。
+2. B 接管后，A 尝试保存或手动交卷。API 应返回 HTTP 409，Unity 提示失去写权限并保留未同步草稿。B 可继续保存和交卷。对于缺少 revision 的正式保存，API 应返回 HTTP 400。默认业务边界脚本包含相应的双会话接口用例。
+3. 在隔离测试客户端进入限时考试并断网，分别调整客户端系统时钟以及让移动设备休眠后恢复。记录剩余时间和界面锁定行为。以 API 的 UTC 截止时间为准，联网后确认逾期草稿无法写入，服务端按已收到的答案结算。
 
 ## 混合出题与作答
 
@@ -41,4 +55,4 @@ int main(void) {
 
 另用 B 机隔离实例验证评测积压后重启 API，确认持久任务继续处理。记录 Docker 不可用时的系统错误和人工批改后开放结果。
 
-A 机已验证的条目见 [账户验收](../validation/2026-11-30-A-accounts.md) 和 [混合考试验收](../validation/2026-11-30-A-mixed-exam.md)。
+A 机已验证的条目见 [账户验收](../validation/2026-11-30-A-accounts.md)、[混合考试验收](../validation/2026-11-30-A-mixed-exam.md) 和 [答卷接管验收](../validation/2026-11-30-A-attempt-takeover.md)。

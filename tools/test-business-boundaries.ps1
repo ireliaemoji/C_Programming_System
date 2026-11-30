@@ -84,7 +84,26 @@ if ($original.PSObject.Properties['correctOption']) { throw 'Active exam exposed
 Invoke-Json POST "/api/exam-attempts/$($attempt.id)/answers" $studentToken @{
     questionId = [long]$question.id; selectedOption = 1; revision = 1
 } | Out-Null
-Invoke-Json POST "/api/exam-attempts/$($attempt.id)/submit" $studentToken $null | Out-Null
+$takeoverToken = Get-Token $student1 $password 'Student'
+$takeover = Invoke-Json POST "/api/exams/$($snapshotExam.id)/start" $takeoverToken $null
+if ($takeover.id -ne $attempt.id -or !$takeover.canWrite) { throw 'New session did not take over the same attempt' }
+$oldStatus = Invoke-Json GET "/api/exam-attempts/$($attempt.id)" $studentToken $null
+if ($oldStatus.canWrite) { throw 'Old session retained attempt write access' }
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/answers" $studentToken @{
+    questionId = [long]$question.id; selectedOption = 2; revision = 2
+} 409 | Out-Null
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/submit" $studentToken $null 409 | Out-Null
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/answers" $takeoverToken @{
+    questionId = [long]$question.id; selectedOption = 2
+} 400 | Out-Null
+$takeoverView = Invoke-Json GET "/api/exam-attempts/$($attempt.id)/questions" $takeoverToken $null
+if ($takeoverView.selectedOption -ne 1 -or $takeoverView.revision -ne 1) { throw 'Takeover lost the saved answer' }
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/answers" $takeoverToken @{
+    questionId = [long]$question.id; selectedOption = 1; revision = 2
+} | Out-Null
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/submit" $takeoverToken $null | Out-Null
+Invoke-Json POST "/api/exam-attempts/$($attempt.id)/submit" $takeoverToken $null | Out-Null
+Write-Output 'PASS attempt takeover, revision requirement and repeated submission'
 Invoke-Json POST "/api/teacher/exams/$($snapshotExam.id)/close" $teacherToken $null | Out-Null
 Invoke-Json POST "/api/teacher/exams/$($snapshotExam.id)/publish-grades" $teacherToken $null | Out-Null
 Invoke-Json PUT "/api/teacher/questions/$($question.id)" $teacherToken @{

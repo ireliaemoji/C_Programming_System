@@ -4,7 +4,7 @@ public sealed partial class ExamStore
 {
     public async Task<ProgramJudgeJob?> ClaimProgramAsync(CancellationToken ct)
     {
-        await EnsureSchemaAsync(ct);
+        await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         using var candidate = new MySqlCommand("""

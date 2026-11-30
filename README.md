@@ -29,6 +29,7 @@
 - `docs/multi-computer-deployment.md`：多电脑数据源安排、迁移与安全边界
 - `docs/tasks/next-implementation.md`：可交给另一个对话窗口的下一轮实施任务书
 - `docs/tasks/phase2-minimal-business-loop.md`：账户和混合考试阶段的实施状态与 B 机统一复验步骤
+- `docs/design/client-server-design-review.md`：当前客户端和服务端类设计、数据结构及优化建议
 - `docs/design/system-development-slice.md`：首个客户端闭环的 API、数据、安全边界和 UI 设计
 - `docs/tasks/ui-layer-integration.md`：工程内独立 UI 层首版范围和验收步骤
 - `docs/development-workspace.md`：唯一开发工作区和旧副本处理规则
@@ -75,6 +76,8 @@ UI 层采用工程内独立 uGUI 实现，`client/Assets/Resources/UI/UiRoot.pre
 考试使用发布时保存的题面、标准答案和分值。客户端截止前可补传待同步草稿，手动交卷等待保存确认；到期后查询服务端自动交卷结果。B 机验收任务见 [考试收尾验收](docs/tasks/2026-11-25-B-exam-offline-closeout.md)。
 
 API 启动后可执行 `powershell -ExecutionPolicy Bypass -File tools/test-business-boundaries.ps1`，脚本登录本地演示教师并创建临时学生和班级，验证时间、班级、角色边界和试卷历史一致性。使用预先创建的第二位测试教师时，可在 Windows PowerShell 执行 `.\tools\test-business-boundaries.ps1 -OtherTeacher (Get-Credential)` 补测跨教师班级权限。脚本不会删除数据库卷；测试数据需按本地演示数据清理策略处理。
+
+`/health/judge` 单独检查评测配置和固定 Docker 镜像。使用本轮客户端和 API 时，重新登录的学生从考试列表进入即可接管未交卷答卷。
 
 账户联调请从本地启动脚本开启的回环 API 进入。Unity 登录页提供学生注册及找回密码，验证码写入 Git 忽略的 `.local/mail-outbox` 中的 JSON 文件。可用 `powershell -ExecutionPolicy Bypass -File tools/test-accounts.ps1` 在隔离环境复验。若旧 API 仍在运行，需先重启为本轮构建。同一 Unity 客户端在 API 重启后可继续使用仍有效的会话。升级前签发的旧内存令牌需重新登录一次。
 
