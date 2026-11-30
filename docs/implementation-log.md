@@ -306,3 +306,31 @@ Unity 报告在 Canvas rebuild loop 内移除 `Placeholder`。原因是按钮回
 ## 2026-11-30 答卷写入接管和运行边界调整
 
 用户确认实施设计审查修改。新增迁移 004、答卷写入会话、必填 revision、Unity 单调时钟及统一 HTTP 发送路径。数据库准备独立为 `ExamDatabase`，数据库和评测独立检查。A 机验证和待复验范围见 [答卷接管验收](validation/2026-11-30-A-attempt-takeover.md)。
+
+## 2026-11-30 客户端表现层建议记录
+
+静态核对考试页、题号导航、交卷和音频入口，记录 [优化建议](decisions.md#2026-11-30-客户端表现层优化建议) 与 [复验场景](issues-and-solutions.md#2026-11-30-客户端表现层静态审查)。本轮仅更新文档。
+
+补充考试交互实施顺序和 Tween 选型，核对 PrimeTween 与 DOTween 官方文档。程序题同步写盘记录为待真机验证的性能线索。
+
+按用户补充的表现目标记录 [客户端体验优化方案](design/client-experience-plan.md)。静态确认公开单选题取题与判题接口，练习入口待实施。
+
+## 2026-11-30 现有 UI 体验优化
+
+客户端接入 PrimeTween 1.3.3。教师发布缺少必填条件时显示原因、定位输入框并播放限频短音效与轻抖。考试页显示答卷同步状态，手机选题后收起抽屉，交卷弹窗显示未答题及请求进度，提交后回查不确定结果。见 [本轮实现范围](design/client-experience-plan.md#本轮实现范围) 与 [A 机验证](validation/2026-11-30-A-current-ui-experience.md)。
+
+## 2026-11-30 续考与发布预览
+
+增加本机答卷位置和复查标记、题号筛选与交卷跳转、PC 键盘操作、手机程序题输入区调整、教师发布预览及操作提示音开关。同步更新两套预制体绑定。见 [交互说明](design/client-experience-plan.md#续考复查与发布预览) 和 [A 机复验](validation/2026-11-30-A-exam-navigation-and-publish-preview.md)。
+
+## 2026-11-30 客户端现场验收环境
+
+MySQL 在本机 3307 通过认证查询。原 API 缺少评测健康接口，已用当前源码重启项目 API，5000 端口的 /health 与 /health/judge 均通过。Unity 已打开 client 项目的 SampleScene，客户端验收由用户执行。
+
+2026-11-30 将现有 UI 拆成 PC 和手机两套根，每套含 10 个页面和两个确认框。新增平台打包菜单和手机启动场景，移除 Resources 中的旧根与整棵树生成器。见 [平台 UI 验证](validation/2026-11-30-A-ui-prefab-split.md)。
+
+2026-11-30 接入自主练习页面、PC 与手机预制体、学生首页及导航。Unity 隔离工程编译和两端控件引用检查通过。真实 API 与真机并入统一测试。见 [体验方案](design/client-experience-plan.md#自主练习)。
+
+2026-11-30 发布迁移 005，接入公开单选解析、按账号持久化错题、单场成绩汇总及 CSV。独立 API 与两端 Unity PlayMode 实测通过。见 [验证](validation/2026-11-30-A-phase-closeout.md) 和 [剩余需求](tasks/2026-11-30-phase-closeout.md)。
+
+2026-11-30 按用户要求将阶段新增范围整理成两个验收提交。后端提交为 25794cf，客户端和交接说明在其后。推送至 origin/codex/combined-exam-acceptance，由 B 机按 [阶段收尾任务书](tasks/2026-11-30-phase-closeout.md#b-机接收与复验) 统一复验。

@@ -16,12 +16,14 @@ internal sealed class PendingExamAnswer
 internal sealed class ExamDraftFile
 {
     private readonly string path;
+    public string NavigationKey { get; }
 
     public ExamDraftFile(string server, string username, long examId, long attemptId)
     {
         using var hash = SHA256.Create();
         var scope = Encoding.UTF8.GetBytes($"{server.TrimEnd('/')}\n{username}\n{examId}\n{attemptId}");
         var key = BitConverter.ToString(hash.ComputeHash(scope)).Replace("-", "");
+        NavigationKey = "ExamNavigation." + key;
         path = Path.Combine(Application.persistentDataPath, "ExamDrafts", key + ".json");
     }
 

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.UI;
 
 public sealed partial class ExamClientDemo
 {
@@ -179,13 +180,28 @@ public sealed partial class ExamClientDemo
     {
         foreach (var view in uiRoot.Views)
         {
+            view.filterQuestions.GetComponentInChildren<Text>().text = questionFilter switch
+            {
+                QuestionFilter.Unanswered => "仅看未答",
+                QuestionFilter.Review => "仅看待复查",
+                _ => "全部题目"
+            };
             view.questionNumbers.Clear();
             for (var index = 0; index < attemptQuestions.Length; index++)
             {
+                var question = attemptQuestions[index];
+                var answered = IsAnswered(question);
+                var marked = reviewQuestions.Contains(question.id);
+                if ((questionFilter == QuestionFilter.Unanswered && answered) ||
+                    (questionFilter == QuestionFilter.Review && !marked)) continue;
                 var target = index;
-                var mark = IsAnswered(attemptQuestions[index]) ? "已答" : "未答";
-                view.questionNumbers.Add($"{index + 1:00}  {mark}", "", index == activeQuestion ? "当前" : "选择",
-                    () => { activeQuestion = target; QueueUi(ShowExam); });
+                var label = $"{index + 1:00}  {(answered ? "已答" : "未答")}{(marked ? " · 复查" : "")}";
+                view.questionNumbers.Add(label, "", index == activeQuestion ? "当前" : "选择", () =>
+                {
+                    if (submitting || view.submitDialog.activeInHierarchy) return;
+                    if (uiRoot.LayoutMode == UiLayoutMode.Mobile) view.CloseQuestionDrawer();
+                    GoToQuestion(target);
+                });
             }
         }
     }

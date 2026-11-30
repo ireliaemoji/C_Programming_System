@@ -32,6 +32,7 @@
 - `docs/design/client-server-design-review.md`：当前客户端和服务端类设计、数据结构及优化建议
 - `docs/design/system-development-slice.md`：首个客户端闭环的 API、数据、安全边界和 UI 设计
 - `docs/tasks/ui-layer-integration.md`：工程内独立 UI 层首版范围和验收步骤
+- `docs/design/client-experience-plan.md`：续考、复查筛选、键盘输入和发布预览的交互说明
 - `docs/development-workspace.md`：唯一开发工作区和旧副本处理规则
 - `docs/validation/template.md`：独立验收与问题复验模板
 - `docs/validation/2026-11-25-workspace-audit.md`：当前工作区改动审查、阶段结论和 B 机交付方式
@@ -67,9 +68,11 @@ A 端已开始系统开发首个客户端闭环，当前实现和限制见 [闭�
 
 当前业务层还包括教师班级、学生成员、考试时间窗口和学生成绩查询；验证见 [班级考试成绩验收](docs/validation/2026-11-23-class-exam-grade-slice.md)。
 
-Unity `SampleScene` 当前实例化完整 `UiRoot.prefab`，使用预先制作的 PC/手机页面与 Unity 内置 Text/InputField：教师可创建班级、维护成员、可选上传 CSV 或 `.xlsx` 题库并组卷，学生可查看考试、倒计时、自动保存、交卷和查看成绩。TextMeshPro Essentials 不再是运行前置条件。过期/未开始、跨班级和角色越权可用 `tools/test-business-boundaries.ps1` 复验。B 机已经实际启动 Unity 并通过断线、重启和交卷场景，见上述合并前验收。
+Unity `SampleScene` 使用 PC 布局，`MobileScene` 使用手机布局。两端使用预先制作的页面与 Unity 内置 Text/InputField：教师可创建班级、维护成员、可选上传 CSV 或 `.xlsx` 题库并组卷，学生可查看考试、倒计时、自动保存、交卷和查看成绩。TextMeshPro Essentials 不再是运行前置条件。过期/未开始、跨班级和角色越权可用 `tools/test-business-boundaries.ps1` 复验。B 机已经实际启动 Unity 并通过断线、重启和交卷场景，见上述合并前验收。
 
-UI 层采用工程内独立 uGUI 实现，`client/Assets/Resources/UI/UiRoot.prefab` 保存完整 PC 2560×1440 与手机 1080×2160 基准布局和已确认 ArtAssets；固定页面不再动态生成，数据列表只克隆预制体内部模板。缩放与素材说明见 [基准布局](docs/design/ui-prefab-reference-layout.md)，[渲染和隔离播放器验收](docs/validation/2026-11-24-ui-reference-layout.md)已通过，正式 API 联调、移动真机和 B 端仍待验收。后续步骤见 [UI 交接](docs/tasks/ui-layer-integration.md)。
+学生可从首页或导航进入自主练习。每组最多 5 道公开单选题，支持即时判题、订正、查看本组统计和复练错题。自主练习支持正确答案、解析和跨登录错题本。教师可从考试答卷页进入「成绩汇总」并导出 CSV。阶段交付与剩余需求见 [阶段收尾](docs/tasks/2026-11-30-phase-closeout.md)。
+
+UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。使用 Unity 的 `CExam/Build/Windows` 或 `CExam/Build/Android` 打包对应启动场景。缩放与素材说明见 [基准布局](docs/design/ui-prefab-reference-layout.md)，[渲染和隔离播放器验收](docs/validation/2026-11-24-ui-reference-layout.md)已通过，正式 API 联调、移动真机和 B 端仍待验收。后续步骤见 [UI 交接](docs/tasks/ui-layer-integration.md)。
 
 教师在已发布考试中可批改已交卷的单选题。考试结束后，教师确认开放，学生可从成绩页查看自己的答卷与失分明细。见 [批改与回看验收](docs/validation/2026-11-25-grading-review.md)。
 

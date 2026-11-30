@@ -4,11 +4,15 @@
 
 ## 工程结构
 
-运行入口仍为 `SampleScene` 上的 `ExamClientDemo`，只实例化 `Resources/UI/UiRoot.prefab`。预制体保存 Canvas、背景、安全区、PC/手机两套完整视图、EventSystem，以及各页面的固定控件。`ExamClientDemo` 为这些引用绑定回调、文本和业务数据，不再创建 GameObject、Text、Button 或 InputField。
+PC 入口 `SampleScene` 引用 `Assets/UI/UiRootPC.prefab`，手机入口 `MobileScene` 引用 `Assets/UI/UiRootMobile.prefab`。根保存 Canvas、背景、安全区、导航、EventSystem 和布局引用，页面与确认框各为独立嵌套 Prefab。`ExamClientDemo` 为这些引用绑定回调、文本和业务数据，不再创建 GameObject、Text、Button 或 InputField。
 
-每套视图包含登录、学生首页、考试列表、考试作答、成绩、教师总览、班级成员、教师题库、组卷发布、设置和交卷确认框。考试、成绩、班级、题库和题号列表克隆预制体内部的 `ItemTemplate`；空状态插画、条目布局、按钮背景也在模板中保存。未实现的自主练习、学生题库入口保持禁用，不扩展相关 API。
+每套视图包含登录、学生首页、考试列表、考试作答、成绩、教师总览、班级成员、教师题库、组卷发布、设置和交卷确认框。考试、成绩、班级、题库和题号列表克隆预制体内部的 `ItemTemplate`；空状态插画、条目布局、按钮背景也在模板中保存。「自主练习」使用独立的 Practice 页面，复用现有公开练习接口。学生题库入口保持禁用。
 
-`Assets/Editor/ExamUiPrefabBuilder.cs` 是编辑器制作/重建工具，不会进入运行时。正常调整可直接在 Prefab Mode 修改控件；手动执行重建菜单会按源码中的尺寸重新生成预制体，因此自定义过 prefab 后不要无意覆盖。`Assets/Editor/ExamUiValidation.cs` 提供可重复的离屏渲染和引用/边界检查。
+在 Prefab Mode 打开 `Assets/UI/PC` 或 `Assets/UI/Mobile` 中的页面编辑控件。`Assets/Editor/ExamUiValidation.cs` 提供可重复的离屏渲染和引用/边界检查。
+
+### 平台构建
+
+两端各有 11 个页面 Prefab 和两个确认框。现有 `UiLayoutView` 负责平台内的序列化绑定，两个平台共用客户端脚本。菜单 `CExam/Build/Windows` 和 `CExam/Build/Android` 只将目标启动场景传给 BuildPipeline。实际装包依赖用 `BuildReport.packedAssets` 核对。
 
 ## 基准尺寸
 
@@ -21,9 +25,9 @@
 | 考试 | 题号侧栏与题目卡分栏 | 题号抽屉、单列题目与选项 |
 | 教师表单 | 输入与操作并列，发布表单两列 | 输入与操作分行，发布表单单列可滚动 |
 
-固定控件的锚点、尺寸、字号和位置保存在 prefab 中。`CanvasScaler` 使用 `ScaleWithScreenSize / Expand`；`UiDesignFit` 参考 Solitaire `TaskBarWindowLayout` 的安全区内统一缩放思路，按 `min(可用宽/设计宽, 可用高/设计高)` 缩放完整设计区，保留初始布局和宽高比。背景独立铺满屏幕；窄屏和超宽屏可以留白，不挤压文字或改变按钮比例。`UiSafeArea` 使用归一化安全区锚点，两个视图共用同一份业务状态。切换布局复制表单输入，题号/已选答案仍由业务控制器持有。
+固定控件的锚点、尺寸、字号和位置保存在 prefab 中。`CanvasScaler` 使用 `ScaleWithScreenSize / Expand`；`UiDesignFit` 参考 Solitaire `TaskBarWindowLayout` 的安全区内统一缩放思路，按 `min(可用宽/设计宽, 可用高/设计高)` 缩放完整设计区，保留初始布局和宽高比。背景独立铺满屏幕；窄屏和超宽屏可以留白，不挤压文字或改变按钮比例。`UiSafeArea` 使用归一化安全区锚点。题号和已选答案由业务控制器持有。
 
-布局选择以 Unity 当前画面的宽高为准。高大于宽时使用手机布局，宽大于或等于高时使用 PC 布局。移动端启动时请求竖屏。Windows 项目设置关闭了手动拖动窗口大小。
+布局由启动场景选择。移动端启动时请求竖屏。Windows 项目设置关闭了手动拖动窗口大小。
 
 ## 素材绑定
 

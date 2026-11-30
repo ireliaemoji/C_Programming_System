@@ -1,7 +1,6 @@
 using System;
 using System.IO;
-using System.Linq;
-using UnityEditor;
+ using UnityEditor;
 using UnityEngine;
 using UnityEngine.UI;
 using Object = UnityEngine.Object;
@@ -27,7 +26,8 @@ public static class ExamUiValidation
 
     private static void Render(int width, int height, UiPage page, string output, bool inset)
     {
-        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Resources/UI/UiRoot.prefab");
+        var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
+            width < height ? "Assets/UI/UiRootMobile.prefab" : "Assets/UI/UiRootPC.prefab");
         var instance = Object.Instantiate(prefab);
         var root = instance.GetComponent<UiRoot>(); root.enabled = false;
         var canvas = root.Canvas;
@@ -40,8 +40,7 @@ public static class ExamUiValidation
         var mobile = height > width;
         var reference = mobile ? UiTheme.MobileReferenceResolution : UiTheme.DesktopReferenceResolution;
         canvas.scaleFactor = Mathf.Min(width / reference.x, height / reference.y);
-        foreach (var v in root.Views) v.gameObject.SetActive(v.name == (mobile ? "Mobile" : "Desktop"));
-        var view = root.Views.First(v => v.gameObject.activeSelf);
+        var view = root.View;
         var so = new SerializedObject(view);
         var property = so.GetIterator();
         while (property.NextVisible(true))
@@ -53,7 +52,6 @@ public static class ExamUiValidation
         safeRect.anchorMin = inset ? new Vector2(0, 34f / height) : Vector2.zero;
         safeRect.anchorMax = inset ? new Vector2(1, 1 - 47f / height) : Vector2.one;
         safeRect.offsetMin = safeRect.offsetMax = Vector2.zero;
-        canvas.transform.Find("Background").GetComponent<Image>().sprite = mobile ? root.Assets.MobileBackground : root.Assets.DesktopBackground;
         var teacher = page >= UiPage.TeacherHome && page != UiPage.Settings;
         view.Show(page, teacher, teacher ? "teacher" : "student", teacher ? root.Assets.TeacherAvatar : root.Assets.StudentAvatar);
         view.examList.gameObject.SetActive(!teacher); view.teacherExamList.gameObject.SetActive(teacher);

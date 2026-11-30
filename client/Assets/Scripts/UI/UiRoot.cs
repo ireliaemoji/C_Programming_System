@@ -1,4 +1,4 @@
-using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -10,59 +10,33 @@ public sealed class UiRoot : MonoBehaviour
     [SerializeField] private CanvasScaler scaler;
     [SerializeField] private UiAssets assets;
     [SerializeField] private UiSafeArea safeArea;
-    [SerializeField] private UiLayoutView desktop, mobile;
-    [SerializeField] private Image background;
+    [SerializeField] private UiLayoutView view;
+    [SerializeField] private UiLayoutMode layoutMode;
 
-    private UiLayoutMode? lastMode;
+    private UiLayoutView[] views;
+
     public Canvas Canvas => rootCanvas;
     public UiAssets Assets => assets;
-    public UiLayoutView[] Views => new[] { desktop, mobile };
-    public UiLayoutView View => LayoutMode == UiLayoutMode.Mobile ? mobile : desktop;
-    public UiLayoutMode LayoutMode { get; private set; }
-    public event Action<UiLayoutView, UiLayoutView> LayoutChanged;
-
-    public static UiRoot Create()
-    {
-        var prefab = Resources.Load<UiRoot>("UI/UiRoot");
-        if (!prefab) throw new InvalidOperationException("Resources/UI/UiRoot.prefab is missing.");
-        return Instantiate(prefab);
-    }
+    public UiLayoutView View => view;
+    public UiLayoutMode LayoutMode => layoutMode;
+    public IReadOnlyList<UiLayoutView> Views => views ??= new[] { view };
 
     private void Awake()
     {
-        if (Application.isMobilePlatform) Screen.orientation = ScreenOrientation.Portrait;
-        RefreshLayout();
-    }
+        if (layoutMode == UiLayoutMode.Mobile && Application.isMobilePlatform)
+            Screen.orientation = ScreenOrientation.Portrait;
 
-    private void Update() => RefreshLayout();
-
-    public void RefreshLayout()
-    {
-        var mode = Screen.height > Screen.width ? UiLayoutMode.Mobile : UiLayoutMode.Desktop;
-        if (lastMode == mode) return;
-        var old = View;
-        LayoutMode = mode;
-        scaler.referenceResolution = mode == UiLayoutMode.Mobile ? UiTheme.MobileReferenceResolution : UiTheme.DesktopReferenceResolution;
-        // Expand preserves the entire authored design area at all aspect ratios.
+        scaler.referenceResolution = layoutMode == UiLayoutMode.Mobile
+            ? UiTheme.MobileReferenceResolution : UiTheme.DesktopReferenceResolution;
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
-        background.sprite = mode == UiLayoutMode.Mobile ? assets.MobileBackground : assets.DesktopBackground;
-        desktop.gameObject.SetActive(mode == UiLayoutMode.Desktop);
-        mobile.gameObject.SetActive(mode == UiLayoutMode.Mobile);
-        (mode == UiLayoutMode.Mobile ? mobile : desktop).GetComponent<UiDesignFit>().Apply();
         safeArea.Apply();
-        if (lastMode.HasValue) LayoutChanged?.Invoke(old, View);
-        lastMode = mode;
+        view.GetComponent<UiDesignFit>().Apply();
     }
 
     public void Show(UiPage page, bool teacher, string username)
     {
-        foreach (var view in Views)
-            view.Show(page, teacher, username, teacher ? assets.TeacherAvatar : assets.StudentAvatar);
+        view.Show(page, teacher, username, teacher ? assets.TeacherAvatar : assets.StudentAvatar);
     }
 
-    public void SetStatus(string value)
-    {
-        desktop.status.text = mobile.status.text = value;
-    }
-
+    public void SetStatus(string value) => view.status.text = value;
 }
