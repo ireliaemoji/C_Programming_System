@@ -195,10 +195,10 @@ public sealed class ExamDatabase
             await SeedAccountAsync(connection, "teacher", "teacher123", "Teacher", cancellationToken);
         }
         await ExecuteAsync(connection, """
-            INSERT IGNORE INTO questions(id, owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility) VALUES
-            (1, NULL, '下列哪个是合法的 C 语言 main 函数声明？', 'void main()', 'int main(void)', 'main()', 'function main()', 2, TRUE, 'PublicPractice'),
-            (2, NULL, 'C 语言中用于输出格式化文本的函数是？', 'scanf', 'printf', 'malloc', 'strlen', 2, TRUE, 'PublicPractice'),
-            (3, NULL, '表达式 2 + 3 * 4 的结果是？', '20', '14', '24', '9', 2, TRUE, 'PublicPractice')
+            INSERT IGNORE INTO questions(id, owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, practice_explanation) VALUES
+            (1, NULL, '下列哪个是合法的 C 语言 main 函数声明？', 'void main()', 'int main(void)', 'main()', 'function main()', 2, TRUE, 'PublicPractice', 'int main(void) 表示函数不接收参数，返回 int 类型的程序退出状态。'),
+            (2, NULL, 'C 语言中用于输出格式化文本的函数是？', 'scanf', 'printf', 'malloc', 'strlen', 2, TRUE, 'PublicPractice', 'printf 按格式字符串输出文本。scanf 读取输入，malloc 分配内存，strlen 计算字符串长度。'),
+            (3, NULL, '表达式 2 + 3 * 4 的结果是？', '20', '14', '24', '9', 2, TRUE, 'PublicPractice', '乘法的优先级高于加法，先算 3 × 4，再加 2，结果是 14。')
             """, cancellationToken);
     }
 
@@ -226,6 +226,7 @@ public sealed class ExamDatabase
             await EnsureColumnAsync(connection, "exam_attempts", "write_session_hash", "CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL", ct);
             await ExecuteAsync(connection, "INSERT INTO schema_migrations(version) VALUES (4)", ct);
         }
+        await ApplyMigrationAsync(connection, 5, "005_practice_review.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -235,6 +236,7 @@ public sealed class ExamDatabase
         if (await check.ExecuteScalarAsync(ct) is not null) return;
 
         if (version == 3) await AddTypedQuestionColumnsAsync(connection, ct);
+        if (version == 5) await EnsureColumnAsync(connection, "questions", "practice_explanation", "VARCHAR(500) NULL", ct);
         using var stream = typeof(ExamDatabase).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
             ?? throw new InvalidOperationException($"Database migration {version} is missing.");
         using var reader = new StreamReader(stream);

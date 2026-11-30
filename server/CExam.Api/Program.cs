@@ -121,6 +121,19 @@ teacher.MapGet("/exams/{id:long}/attempts", async (long id, ClaimsPrincipal user
     return Results.Ok(await store.GetTeacherAttemptsAsync(user.UserId(), id, cancellationToken));
 });
 
+teacher.MapGet("/exams/{id:long}/grade-report", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
+{
+    var report = await store.GetTeacherGradeReportAsync(user.UserId(), id, ct);
+    return report is null ? Results.NotFound() : Results.Ok(report);
+});
+
+teacher.MapGet("/exams/{id:long}/grade-report.csv", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
+{
+    var report = await store.GetTeacherGradeReportAsync(user.UserId(), id, ct);
+    return report is null ? Results.NotFound() : Results.File(System.Text.Encoding.UTF8.GetBytes(report.ToCsv()),
+        "text/csv; charset=utf-8", $"exam-{id}-grades.csv");
+});
+
 teacher.MapPost("/exams/{id:long}/publish-grades", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
     var published = await store.PublishTeacherGradesAsync(user.UserId(), id, cancellationToken);
@@ -174,11 +187,16 @@ api.MapGet("/questions", async (ExamStore store, CancellationToken cancellationT
     return Results.Ok(await store.GetQuestionsAsync(cancellationToken));
 });
 
+api.MapGet("/practice-review", async (ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
+{
+    return Results.Ok(await store.GetPracticeReviewAsync(user.UserId(), ct));
+}).RequireAuthorization("Student");
+
 api.MapPost("/questions/{id:long}/answer", async (long id, AnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
     if (request.SelectedOption is < 1 or > 4) return Results.BadRequest(new { message = "选项必须是 1 到 4。" });
     var result = await store.SaveAnswerAsync(user.UserId(), id, request.SelectedOption, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(new { questionId = id, isCorrect = result.Value });
+    return result is null ? Results.NotFound() : Results.Ok(result);
 });
 
 api.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>

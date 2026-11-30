@@ -13,6 +13,7 @@ public static class ExamQuestionTypes
 
     public static string? Validate(QuestionInput question)
     {
+        if (question.PracticeExplanation?.Trim().Length > 500) return "练习解析最多 500 字。";
         if (string.IsNullOrWhiteSpace(question.Stem) || question.Stem.Length > 4000 || question.Points is <= 0 ||
             question.Visibility is not (QuestionVisibilities.TeacherPrivate or QuestionVisibilities.ClassOnly or QuestionVisibilities.PublicPractice))
             return "请填写有效题干、分值和可见性。";

@@ -24,23 +24,45 @@ public sealed partial class ExamStore
         return result;
     }
 
-    public async Task<bool?> SaveAnswerAsync(long userId, long questionId, int selectedOption, CancellationToken cancellationToken)
+    public async Task<PracticeResult?> SaveAnswerAsync(long userId, long questionId, int selectedOption, CancellationToken cancellationToken)
     {
         await database.EnsureReadyAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT correct_option FROM questions WHERE id = @id AND is_published = TRUE AND visibility = 'PublicPractice'", connection);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = new MySqlCommand("""
+            SELECT correct_option, practice_explanation FROM questions
+            WHERE id=@id AND is_published=TRUE AND visibility='PublicPractice' AND question_type='SingleChoice'
+            FOR SHARE
+            """, connection, transaction);
         command.Parameters.AddWithValue("@id", questionId);
-        var correct = await command.ExecuteScalarAsync(cancellationToken);
-        if (correct is null) return null;
-        var isCorrect = Convert.ToInt32(correct) == selectedOption;
-        await using var save = new MySqlCommand("INSERT INTO question_answers(user_id, question_id, selected_option, is_correct) VALUES (@user, @question, @selected, @correct) ON DUPLICATE KEY UPDATE selected_option = VALUES(selected_option), is_correct = VALUES(is_correct), created_at = CURRENT_TIMESTAMP", connection);
+        int correct;
+        string? explanation;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            correct = reader.GetInt32(0);
+            explanation = reader.IsDBNull(1) ? null : reader.GetString(1);
+        }
+        var isCorrect = correct == selectedOption;
+        await using var save = new MySqlCommand("INSERT INTO question_answers(user_id, question_id, selected_option, is_correct) VALUES (@user, @question, @selected, @correct) ON DUPLICATE KEY UPDATE selected_option = VALUES(selected_option), is_correct = VALUES(is_correct), created_at = CURRENT_TIMESTAMP", connection, transaction);
         save.Parameters.AddWithValue("@user", userId);
         save.Parameters.AddWithValue("@question", questionId);
         save.Parameters.AddWithValue("@selected", selectedOption);
         save.Parameters.AddWithValue("@correct", isCorrect);
         await save.ExecuteNonQueryAsync(cancellationToken);
-        return isCorrect;
+        var reviewSql = isCorrect
+            ? "UPDATE practice_review SET corrected_at=UTC_TIMESTAMP(6), updated_at=UTC_TIMESTAMP(6) WHERE user_id=@user AND question_id=@question AND corrected_at IS NULL"
+            : """
+                INSERT INTO practice_review(user_id, question_id, updated_at) VALUES (@user, @question, UTC_TIMESTAMP(6))
+                ON DUPLICATE KEY UPDATE corrected_at=NULL, updated_at=UTC_TIMESTAMP(6)
+                """;
+        await using var review = new MySqlCommand(reviewSql, connection, transaction);
+        review.Parameters.AddWithValue("@user", userId);
+        review.Parameters.AddWithValue("@question", questionId);
+        await review.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new PracticeResult(questionId, isCorrect, correct, explanation);
     }
 
     public async Task<IReadOnlyList<TeacherQuestionRecord>> GetTeacherQuestionsAsync(long ownerId, CancellationToken cancellationToken)
@@ -62,7 +84,7 @@ public sealed partial class ExamStore
         await database.EnsureReadyAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition); SELECT LAST_INSERT_ID();", connection);
+        await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition, practice_explanation) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition, @explanation); SELECT LAST_INSERT_ID();", connection);
         command.Parameters.AddWithValue("@owner", ownerId);
         AddQuestionParameters(command, input);
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
@@ -78,7 +100,7 @@ public sealed partial class ExamStore
         {
             foreach (var input in inputs)
             {
-                await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition)", connection, transaction);
+                await using var command = new MySqlCommand("INSERT INTO questions(owner_id, stem, option_a, option_b, option_c, option_d, correct_option, is_published, visibility, points, question_type, definition, practice_explanation) VALUES (@owner, @stem, @a, @b, @c, @d, @correct, @published, @visibility, COALESCE(@points,1), @type, @definition, @explanation)", connection, transaction);
                 command.Parameters.AddWithValue("@owner", ownerId); AddQuestionParameters(command, input);
                 await command.ExecuteNonQueryAsync(cancellationToken);
             }
@@ -92,7 +114,7 @@ public sealed partial class ExamStore
         await database.EnsureReadyAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("UPDATE questions SET stem=@stem, option_a=@a, option_b=@b, option_c=@c, option_d=@d, correct_option=@correct, is_published=@published, visibility=@visibility, points=COALESCE(@points,points), question_type=@type, definition=@definition WHERE id=@id AND owner_id=@owner", connection);
+        await using var command = new MySqlCommand("UPDATE questions SET stem=@stem, option_a=@a, option_b=@b, option_c=@c, option_d=@d, correct_option=@correct, is_published=@published, visibility=@visibility, points=COALESCE(@points,points), question_type=@type, definition=@definition, practice_explanation=COALESCE(@explanation,practice_explanation) WHERE id=@id AND owner_id=@owner", connection);
         command.Parameters.AddWithValue("@id", id);
         command.Parameters.AddWithValue("@owner", ownerId);
         AddQuestionParameters(command, input);
@@ -582,6 +604,7 @@ public sealed partial class ExamStore
         command.Parameters.AddWithValue("@type", input.QuestionType);
         command.Parameters.AddWithValue("@definition", ExamQuestionTypes.Serialize(input.Definition));
         command.Parameters.AddWithValue("@points", (object?)input.Points ?? DBNull.Value);
+        command.Parameters.AddWithValue("@explanation", (object?)input.PracticeExplanation?.Trim() ?? DBNull.Value);
     }
 
 }
