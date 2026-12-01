@@ -147,7 +147,7 @@ public sealed class UiLayoutView : MonoBehaviour
         navigation.SetActive(page != UiPage.Login && page != UiPage.Exam);
         var labels = teacher
             ? new[] { "总览", "班级与成员", "题库管理", "组卷发布", "已发布考试", "设置" }
-            : new[] { "首页", "题库", "练习", "考试", "成绩", "设置" };
+            : new[] { "首页", "教师授权", "练习", "考试", "成绩", "设置" };
         var titles = new[] { "C 语言考试系统", "学生首页", "我的考试", "正在考试", "我的成绩", "教师工作台", "班级与成员", "题库管理", "组卷与发布", "设置", "自主练习" };
         title.text = titles[(int)page];
         userName.text = string.IsNullOrEmpty(usernameValue) ? "欢迎使用" : usernameValue + (teacher ? " · 教师" : " · 学生");
@@ -157,7 +157,7 @@ public sealed class UiLayoutView : MonoBehaviour
         {
             navigationButtons[i].GetComponentInChildren<Text>().text = labels[i];
             navigationIcons[i].sprite = teacher ? teacherIcons[i] : studentIcons[i];
-            navigationButtons[i].interactable = teacher || i != 1;
+            navigationButtons[i].interactable = true;
             var selected = teacher
                 ? (int)page == new[] { 5, 6, 7, 8, 2, 9 }[i]
                 : (int)page == new[] { 1, -1, (int)UiPage.Practice, 2, 4, 9 }[i];

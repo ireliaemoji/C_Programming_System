@@ -13,7 +13,7 @@ public sealed record AnswerRequest(int SelectedOption);
 public sealed record ExamCreateRequest(string Title, IReadOnlyList<long> QuestionIds, IReadOnlyList<long>? StudentIds, IReadOnlyList<long>? ClassIds, DateTimeOffset? StartAt, DateTimeOffset? EndAt, int? StartDelayMinutes = null, int? DurationMinutes = null);
 public sealed record ClassCreateRequest(string Name);
 public sealed record ClassMemberRequest(IReadOnlyList<string> Usernames);
-public sealed record ClassRecord(long Id, string Name, string JoinCode, bool IsOpen, int MemberCount);
+public sealed record ClassRecord(long Id, string Name, string JoinCode, bool IsOpen, int MemberCount, string? School);
 public sealed record GradeRecord(long AttemptId, string ExamTitle, int TotalScore, DateTime SubmittedAt);
 public sealed record ExamSummary(long Id, string Title, int QuestionCount, DateTime? StartAt, DateTime? EndAt, string? AttemptStatus, DateTime ServerNow, long? AttemptId);
 public sealed record TeacherExamRecord(long Id, string Title, int QuestionCount, int AssignmentCount, DateTime? StartAt, DateTime? EndAt, bool GradesPublished, bool HasEnded);

@@ -31,11 +31,14 @@
 - `docs/tasks/phase2-minimal-business-loop.md`：账户和混合考试阶段的实施状态与 B 机统一复验步骤
 - `docs/design/client-server-design-review.md`：当前客户端和服务端类设计、数据结构及优化建议
 - `docs/design/system-development-slice.md`：首个客户端闭环的 API、数据、安全边界和 UI 设计
+- `docs/tasks/2026-12-01-school-identity-and-class.md`：[学校身份与课程班级实施方案](docs/tasks/2026-12-01-school-identity-and-class.md)
 - `docs/tasks/ui-layer-integration.md`：工程内独立 UI 层首版范围和验收步骤
 - `docs/design/client-experience-plan.md`：续考、复查筛选、键盘输入和发布预览的交互说明
 - `docs/development-workspace.md`：唯一开发工作区和旧副本处理规则
 - `docs/validation/template.md`：独立验收与问题复验模板
 - `docs/validation/2026-11-25-workspace-audit.md`：当前工作区改动审查、阶段结论和 B 机交付方式
+
+学生可从首页「学校身份」用学号和个人激活码绑定学校名单。教师可从「教师授权」兑换本校邀请码并创建课程班。绑定学校后，学生可从「学校身份」进入「我的班级」，用班级码预览、确认和查询当前课程班。管理员可用本地命令预检旧班、纳管、转班和归档。发码命令和复验步骤见 [学校身份操作](docs/tasks/2026-12-01-school-identity-and-class.md#本轮操作)。
 
 ## 本地启动
 

@@ -5,7 +5,10 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using MySqlConnector;
 
-var builder = WebApplication.CreateBuilder(args);
+var issueStudentActivation = args.FirstOrDefault() == "issue-student-activation";
+var issueTeacherInvite = args.FirstOrDefault() == "issue-teacher-invite";
+var administerClasses = args.FirstOrDefault() == "class-admin";
+var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
@@ -15,7 +18,8 @@ builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher
 builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
 builder.Services.AddSingleton(services => new ExamDatabase(connectionString,
     services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
-builder.Services.AddSingleton(services => new ExamStore(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamStore(connectionString, services.GetRequiredService<ExamDatabase>(),
+    !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
 builder.Services.AddSingleton(services => new AccountStore(connectionString,
     services.GetRequiredService<ExamDatabase>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
     services.GetRequiredService<IDataProtectionProvider>()));
@@ -34,12 +38,78 @@ builder.Services.AddHostedService<ExamDeadlineWorker>();
 builder.Services.AddSingleton<DockerProgramJudge>();
 builder.Services.AddHostedService<ProgramJudgeWorker>();
 builder.Services.AddSingleton<QuestionImportService>();
+builder.Services.AddSingleton(services => new SchoolIdentity(connectionString, services.GetRequiredService<ExamDatabase>()));
 
-var app = builder.Build();
+builder.Services.AddSingleton(services => new TeacherSchool(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new SchoolClassMembership(connectionString, services.GetRequiredService<ExamDatabase>()));
+
+await using var app = builder.Build();
+if (administerClasses)
+{
+    Environment.ExitCode = await ClassAdministration.RunAsync(connectionString,
+        app.Services.GetRequiredService<ExamDatabase>(), args[1..]);
+    return;
+}
+if (issueTeacherInvite)
+{
+    if (args.Length != 3)
+    {
+        Console.Error.WriteLine("Usage: issue-teacher-invite <school> <username>");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    try
+    {
+        var code = await app.Services.GetRequiredService<TeacherSchool>().IssueAsync(args[1], args[2], CancellationToken.None);
+        if (code is not null) Console.WriteLine(code);
+        else
+        {
+            Console.Error.WriteLine("学校或账号不存在，或账号已有学校身份。");
+            Environment.ExitCode = 1;
+        }
+    }
+    catch (ArgumentException exception)
+    {
+        Console.Error.WriteLine(exception.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+if (issueStudentActivation)
+{
+    if (args.Length != 5)
+    {
+        Console.Error.WriteLine("Usage: issue-student-activation <school> <student-number> <name> <administrative-class>");
+        Environment.ExitCode = 1;
+        return;
+    }
+
+    try
+    {
+        var identity = app.Services.GetRequiredService<SchoolIdentity>();
+        var code = await identity.IssueAsync(args[1], args[2], args[3], args[4], CancellationToken.None);
+        if (code is null)
+        {
+            Console.Error.WriteLine("该名单已绑定，或姓名、行政班级与现有名单不一致。");
+            Environment.ExitCode = 1;
+        }
+        else Console.WriteLine(code);
+    }
+    catch (ArgumentException exception)
+    {
+        Console.Error.WriteLine(exception.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapAccounts();
+SchoolIdentity.Map(app);
+TeacherSchool.Map(app);
+SchoolClassMembership.Map(app);
 
 var api = app.MapGroup("/api").RequireAuthorization();
 var teacher = api.MapGroup("/teacher").RequireAuthorization("Teacher");
@@ -167,7 +237,8 @@ teacher.MapPost("/attempts/{attemptId:long}/answers/{questionId:long}/grade", as
 teacher.MapPost("/classes", async (ClassCreateRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120) return Results.BadRequest(new { message = "班级名称不能为空且不能超过120个字符。" });
-    return Results.Ok(new { id = await store.CreateClassAsync(user.UserId(), request.Name, cancellationToken) });
+    var id = await store.CreateClassAsync(user.UserId(), request.Name, cancellationToken);
+    return id is null ? Results.Conflict(new { message = "请先完成教师学校授权。" }) : Results.Ok(new { id });
 });
 
 teacher.MapGet("/classes", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>

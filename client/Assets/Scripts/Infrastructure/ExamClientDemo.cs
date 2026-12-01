@@ -90,9 +90,18 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         v.login.onClick.AddListener(() => StartCoroutine(Login()));
         v.register.onClick.AddListener(() => ShowAccountForm(reset: false));
         v.forgotPassword.onClick.AddListener(() => ShowAccountForm(reset: true));
-        v.accountBack.onClick.AddListener(() => ShowAccountForm(reset: false, visible: false));
-        v.accountSendCode.onClick.AddListener(() => StartCoroutine(RequestEmailCode(v)));
-        v.accountConfirm.onClick.AddListener(() => StartCoroutine(ConfirmEmailCode(v)));
+        v.accountBack.onClick.AddListener(() =>
+        {
+            if (accountBusy) return;
+            if (schoolIdentityForm)
+            {
+                ResetSchoolIdentity();
+                if (role == "Teacher") ShowTeacherHome(); else ShowStudentHome();
+            }
+            else ShowAccountForm(reset: false, visible: false);
+        });
+        v.accountSendCode.onClick.AddListener(() => StartCoroutine(schoolIdentityForm ? HandleSchoolPreview(v) : RequestEmailCode(v)));
+        v.accountConfirm.onClick.AddListener(() => StartCoroutine(teacherInviteForm ? RedeemTeacherInvite(v) : classMembershipForm ? SubmitClassCode(v, true) : schoolIdentityForm ? ActivateSchoolIdentity(v, true) : ConfirmEmailCode(v)));
         v.logout.onClick.AddListener(() => StartCoroutine(Logout()));
         v.heroAction.onClick.AddListener(() => QueueUi(ShowExamList));
         v.refreshExams.onClick.AddListener(() => { if (role == "Teacher") StartCoroutine(LoadTeacherData()); else StartCoroutine(LoadExams()); });
@@ -103,7 +112,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         }
         v.shortcuts[0].onClick.AddListener(() => QueueUi(ShowExamList));
         v.shortcuts[1].onClick.AddListener(() => QueueUi(OpenPractice));
-        v.shortcuts[2].interactable = false;
+        BindSchoolIdentity(v);
         BindPractice(v.practice);
         v.shortcuts[3].onClick.AddListener(() => StartCoroutine(LoadGrades()));
         var teacherPages = new[] { UiPage.Classes, UiPage.Questions, UiPage.Publish, UiPage.Exams };
@@ -169,6 +178,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         StopAutoSave();
         activeExam = null; attempt = null; activeEnd = null; startingExam = false; examDraft = null; examClock.Reset(); refreshingExpiredAttempt = false;
         token = role = signedInName = null;
+        ResetSchoolIdentity();
         ShowPage(UiPage.Login);
         ShowAccountForm(reset: false, visible: false);
     }
@@ -509,7 +519,9 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             foreach (var item in classes)
             {
                 var id = item.id;
-                v.classList.Add(item.name, $"班级 ID：{id}　成员：{item.memberCount}", id == selectedClassId ? "已选择" : "选择班级", () =>
+                var detail = $"班级 ID：{id}　成员：{item.memberCount}";
+                if (!string.IsNullOrEmpty(item.school)) detail += $"　{item.school} · 班级码 {item.joinCode}";
+                v.classList.Add(item.name, detail, id == selectedClassId ? "已选择" : "选择班级", () =>
                 {
                     selectedClassId = id;
                     foreach (var view in uiRoot.Views) view.classIds.text = id.ToString();
@@ -739,7 +751,12 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         if (uploaded) yield return LoadTeacherData();
     }
 
-    private IEnumerator CreateClass(string name) { yield return Send("/api/teacher/classes", JsonUtility.ToJson(new ClassCreateRequest { name = name }), "POST", token, _ => { SetStatus("班级创建成功。"); StartCoroutine(LoadTeacherData()); }); }
+    private IEnumerator CreateClass(string name)
+    {
+        yield return Send("/api/teacher/classes", JsonUtility.ToJson(new ClassCreateRequest { name = name }), "POST", token,
+            _ => { SetStatus("班级创建成功。"); StartCoroutine(LoadTeacherData()); },
+            code => { if (code == 409) QueueUi(OpenTeacherInvite); });
+    }
     private IEnumerator AddMembers(string usernames) { if (selectedClassId <= 0) { SetStatus("请先点击选择班级。"); yield break; } yield return Send($"/api/teacher/classes/{selectedClassId}/members", JsonUtility.ToJson(new ClassMemberRequest { usernames = usernames.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToArray() }), "POST", token, _ => { SetStatus("班级成员已更新。"); StartCoroutine(LoadTeacherData()); }); }
     private void PreviewExam(UiLayoutView view)
     {
@@ -856,7 +873,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         if (practiceSuccessClip != null) Destroy(practiceSuccessClip);
     }
 
-    private IEnumerator LoadExams() { yield return Send("/api/exams", null, "GET", token, response => { exams.Clear(); exams.AddRange(JsonUtility.FromJson<ExamEnvelope>($"{{\"items\":{response}}}").items ?? Array.Empty<ExamDto>()); examClock.Calibrate(ParseDate(exams.FirstOrDefault()?.serverNow)); SetStatus($"已获取 {exams.Count} 场考试。"); QueueUi(ShowStudentHomeWithoutReload); }); }
+    private IEnumerator LoadExams() { yield return Send("/api/exams", null, "GET", token, response => { exams.Clear(); exams.AddRange(JsonUtility.FromJson<ExamEnvelope>($"{{\"items\":{response}}}").items ?? Array.Empty<ExamDto>()); examClock.Calibrate(ParseDate(exams.FirstOrDefault()?.serverNow)); if (!schoolIdentityForm) SetStatus($"已获取 {exams.Count} 场考试。"); QueueUi(ShowStudentHomeWithoutReload); }); }
     private void ShowStudentHomeWithoutReload()
     {
         foreach (var v in uiRoot.Views)
@@ -1020,6 +1037,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             var pages = new[] { UiPage.TeacherHome, UiPage.Classes, UiPage.Questions, UiPage.Publish, UiPage.Exams, UiPage.Settings };
             QueueUi(() => ShowPage(pages[index]));
         }
+        else if (index == 1) QueueUi(OpenTeacherInvite);
         else if (index == 2) QueueUi(OpenPractice);
         else if (index == 4) StartCoroutine(LoadGrades());
         else
@@ -1198,7 +1216,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     [Serializable] private sealed class QuestionDto { public long id; public string stem, questionType, visibility; public int points; public bool isPublished, canEdit; public DefinitionDto definition; }
     [Serializable] private sealed class AttemptQuestionDto { public long id; public string stem; public string optionA; public string optionB; public string optionC; public string optionD, questionType; public int selectedOption; public long revision; public string answerText; }
     [Serializable] private sealed class ExamDto { public long id; public string title; public int questionCount; public string startAt; public string endAt; public string attemptStatus; public string serverNow; public long attemptId; }
-    [Serializable] private sealed class ClassDto { public long id; public string name; public int memberCount; }
+    [Serializable] private sealed class ClassDto { public long id; public string name, school, joinCode; public int memberCount; }
     [Serializable] private sealed class TeacherExamDto { public long id; public string title; public int questionCount; public int assignmentCount; public string endAt; public bool gradesPublished; public bool hasEnded; }
     [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; public bool gradingPending; }
     [Serializable] private sealed class GradeAnswerRequest { public int points; public string feedback; }

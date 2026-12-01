@@ -11,6 +11,9 @@
     <EmbeddedResource Include="Database/002_accounts.sql" />
     <EmbeddedResource Include="Database/003_exam_question_types.sql" />
     <EmbeddedResource Include="Database/005_practice_review.sql" />
+    <EmbeddedResource Include="Database/006_school_identity.sql" />
+    <EmbeddedResource Include="Database/007_teacher_school.sql" />
+    <EmbeddedResource Include="Database/008_class_administration.sql" />
   </ItemGroup>
 
 </Project>

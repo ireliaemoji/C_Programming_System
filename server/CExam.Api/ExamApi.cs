@@ -5,10 +5,13 @@ public sealed partial class ExamStore
     private readonly string connectionString;
     private readonly ExamDatabase database;
 
-    public ExamStore(string connectionString, ExamDatabase database)
+    private readonly bool allowDemoClasses;
+
+    public ExamStore(string connectionString, ExamDatabase database, bool allowDemoClasses)
     {
         this.connectionString = connectionString;
         this.database = database;
+        this.allowDemoClasses = allowDemoClasses;
     }
 
     public async Task<IReadOnlyList<QuestionRecord>> GetQuestionsAsync(CancellationToken cancellationToken)
@@ -142,9 +145,10 @@ public sealed partial class ExamStore
             startAt = now.AddMinutes(request.StartDelayMinutes ?? 0);
             if (request.DurationMinutes is > 0) endAt = startAt.Value.AddMinutes(request.DurationMinutes.Value);
         }
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         try
         {
+            await ClassAdministration.LockAsync(connection, transaction, cancellationToken);
             await using var create = new MySqlCommand("INSERT INTO exams(title, created_by, is_published, start_at, end_at) VALUES (@title, @teacher, TRUE, @start, @end); SELECT LAST_INSERT_ID();", connection, transaction);
             create.Parameters.AddWithValue("@title", request.Title.Trim());
             create.Parameters.AddWithValue("@teacher", teacherId);
@@ -169,7 +173,14 @@ public sealed partial class ExamStore
             {
                 foreach (var classId in request.ClassIds.Distinct())
                 {
-                    await using var members = new MySqlCommand("SELECT cm.user_id FROM class_members cm JOIN classes c ON c.id=cm.class_id WHERE c.id=@class AND c.teacher_id=@teacher AND c.is_open=TRUE", connection, transaction);
+                    await using var open = new MySqlCommand(
+                        "SELECT 1 FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE", connection, transaction);
+                    open.Parameters.AddWithValue("@class", classId);
+                    open.Parameters.AddWithValue("@teacher", teacherId);
+                    if (await open.ExecuteScalarAsync(cancellationToken) is null)
+                        throw new ArgumentException("考试包含不存在、已关闭或不属于当前教师的班级。");
+
+                    await using var members = new MySqlCommand("SELECT cm.user_id FROM class_members cm JOIN classes c ON c.id=cm.class_id LEFT JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id WHERE c.id=@class AND c.teacher_id=@teacher AND c.is_open=TRUE AND (c.school_id IS NULL OR r.user_id IS NOT NULL)", connection, transaction);
                     members.Parameters.AddWithValue("@class", classId); members.Parameters.AddWithValue("@teacher", teacherId);
                     await using var memberReader = await members.ExecuteReaderAsync(cancellationToken);
                     while (await memberReader.ReadAsync(cancellationToken)) studentIds.Add(memberReader.GetInt64(0));
@@ -179,9 +190,10 @@ public sealed partial class ExamStore
             if (studentIds.Count == 0) throw new ArgumentException("考试必须指定至少一个学生或班级，避免题目意外公开。");
             foreach (var studentId in studentIds)
             {
-                await using var assign = new MySqlCommand("INSERT INTO exam_assignments(exam_id, user_id) SELECT @exam, id FROM app_users WHERE id=@student AND role='Student'", connection, transaction);
+                await using var assign = new MySqlCommand("INSERT INTO exam_assignments(exam_id,user_id)                     SELECT @exam,u.id FROM app_users u                     LEFT JOIN teacher_school_grants g ON g.user_id=@teacher AND g.redeemed_at IS NOT NULL                     WHERE u.id=@student AND u.role='Student' AND                         (g.user_id IS NULL OR EXISTS (                             SELECT 1 FROM class_members cm                             JOIN classes c ON c.id=cm.class_id                             JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id                             WHERE cm.user_id=u.id AND c.teacher_id=@teacher AND c.school_id=g.school_id AND c.is_open=TRUE                         ))", connection, transaction);
                 assign.Parameters.AddWithValue("@exam", examId); assign.Parameters.AddWithValue("@student", studentId);
-                if (await assign.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在的学生账号。");
+                assign.Parameters.AddWithValue("@teacher", teacherId);
+                if (await assign.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或不在当前教师授权范围内的学生。");
             }
             await transaction.CommitAsync(cancellationToken);
             return examId;
@@ -531,14 +543,21 @@ public sealed partial class ExamStore
         await update.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<long> CreateClassAsync(long teacherId, string name, CancellationToken cancellationToken)
+    public async Task<long?> CreateClassAsync(long teacherId, string name, CancellationToken cancellationToken)
     {
         await database.EnsureReadyAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("INSERT INTO classes(name, join_code, teacher_id) VALUES (@name, UPPER(SUBSTRING(REPLACE(UUID(),'-',''),1,8)), @teacher); SELECT LAST_INSERT_ID();", connection);
-        command.Parameters.AddWithValue("@name", name.Trim()); command.Parameters.AddWithValue("@teacher", teacherId);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+        await using var command = new MySqlCommand("""
+            INSERT INTO classes(name, join_code, teacher_id, school_id)
+            SELECT @name, UPPER(SUBSTRING(REPLACE(UUID(),'-',''),1,8)), u.id, g.school_id
+            FROM app_users u LEFT JOIN teacher_school_grants g ON g.user_id=u.id AND g.redeemed_at IS NOT NULL
+            WHERE u.id=@teacher AND u.role='Teacher' AND (g.school_id IS NOT NULL OR (@allowDemo AND u.username='teacher'))
+            """, connection);
+        command.Parameters.AddWithValue("@name", name.Trim());
+        command.Parameters.AddWithValue("@teacher", teacherId);
+        command.Parameters.AddWithValue("@allowDemo", allowDemoClasses);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1 ? command.LastInsertedId : null;
     }
 
     public async Task<IReadOnlyList<ClassRecord>> GetTeacherClassesAsync(long teacherId, CancellationToken cancellationToken)
@@ -547,10 +566,10 @@ public sealed partial class ExamStore
         var result = new List<ClassRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT c.id, c.name, c.join_code, c.is_open, COUNT(cm.user_id) FROM classes c LEFT JOIN class_members cm ON cm.class_id=c.id WHERE c.teacher_id=@teacher GROUP BY c.id,c.name,c.join_code,c.is_open ORDER BY c.id DESC", connection);
+        await using var command = new MySqlCommand("SELECT c.id, c.name, c.join_code, c.is_open, COUNT(cm.user_id), s.name FROM classes c LEFT JOIN class_members cm ON cm.class_id=c.id LEFT JOIN schools s ON s.id=c.school_id WHERE c.teacher_id=@teacher GROUP BY c.id,c.name,c.join_code,c.is_open,s.name ORDER BY c.id DESC", connection);
         command.Parameters.AddWithValue("@teacher", teacherId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) result.Add(new ClassRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3), reader.GetInt32(4)));
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new ClassRecord(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3), reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetString(5)));
         return result;
     }
 
@@ -559,20 +578,46 @@ public sealed partial class ExamStore
         await database.EnsureReadyAsync(cancellationToken);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
         try
         {
-            await using var owner = new MySqlCommand("SELECT COUNT(*) FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE", connection, transaction);
-            owner.Parameters.AddWithValue("@class", classId); owner.Parameters.AddWithValue("@teacher", teacherId);
-            if (Convert.ToInt32(await owner.ExecuteScalarAsync(cancellationToken)) != 1) throw new ArgumentException("班级不存在、已关闭或不属于当前教师。");
-            var added = 0;
+            await using var owner = new MySqlCommand(
+                "SELECT school_id FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE FOR SHARE", connection, transaction);
+            owner.Parameters.AddWithValue("@class", classId);
+            owner.Parameters.AddWithValue("@teacher", teacherId);
+            var scope = await owner.ExecuteScalarAsync(cancellationToken);
+            if (scope is null) throw new ArgumentException("班级不存在、已关闭或不属于当前教师。");
+
+            var studentIds = new SortedSet<long>();
             foreach (var username in usernames.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                await using var add = new MySqlCommand("INSERT IGNORE INTO class_members(class_id,user_id) SELECT @class,id FROM app_users WHERE username=@username AND role='Student'", connection, transaction);
-                add.Parameters.AddWithValue("@class", classId); add.Parameters.AddWithValue("@username", username);
+                await using var student = new MySqlCommand(
+                    "SELECT id FROM app_users WHERE username=@username AND role='Student'", connection, transaction);
+                student.Parameters.AddWithValue("@username", username);
+                if (await student.ExecuteScalarAsync(cancellationToken) is long userId) studentIds.Add(userId);
+            }
+
+            var added = 0;
+            foreach (var userId in studentIds)
+            {
+                if (scope is long schoolId)
+                {
+                    if (await SchoolClassMembership.AddByTeacherAsync(connection, transaction, userId, classId, schoolId, cancellationToken))
+                        added++;
+                    continue;
+                }
+
+                if (await TeacherSchool.LockRoleAsync(connection, transaction, userId, cancellationToken) != "Student") continue;
+                await using var add = new MySqlCommand("""
+                    INSERT IGNORE INTO class_members(class_id,user_id)
+                    SELECT @class,id FROM app_users WHERE id=@user AND role='Student'
+                    """, connection, transaction);
+                add.Parameters.AddWithValue("@class", classId);
+                add.Parameters.AddWithValue("@user", userId);
                 added += await add.ExecuteNonQueryAsync(cancellationToken);
             }
-            await transaction.CommitAsync(cancellationToken); return added;
+            await transaction.CommitAsync(cancellationToken);
+            return added;
         }
         catch { await transaction.RollbackAsync(cancellationToken); throw; }
     }
