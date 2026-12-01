@@ -14,6 +14,7 @@
     <EmbeddedResource Include="Database/006_school_identity.sql" />
     <EmbeddedResource Include="Database/007_teacher_school.sql" />
     <EmbeddedResource Include="Database/008_class_administration.sql" />
+    <EmbeddedResource Include="Database/009_school_roster.sql" />
   </ItemGroup>
 
 </Project>

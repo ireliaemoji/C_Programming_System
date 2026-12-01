@@ -44,13 +44,13 @@ public sealed partial class ExamClientDemo
 
     private void GoToQuestion(int index)
     {
-        if (activeExam == null || examDraft == null || submitting || uiRoot.View.submitDialog.activeInHierarchy ||
-            attemptQuestions.Length == 0) return;
-        index = Mathf.Clamp(index, 0, attemptQuestions.Length - 1);
-        if (index != activeQuestion)
+        if (examSession.Exam == null || examSession.Draft == null || submitting || uiRoot.View.submitDialog.activeInHierarchy ||
+            examSession.Questions.Length == 0) return;
+        index = Mathf.Clamp(index, 0, examSession.Questions.Length - 1);
+        if (index != examSession.QuestionIndex)
         {
             uiRoot.View.examAnswerText.DeactivateInputField();
-            activeQuestion = index;
+            examSession.QuestionIndex = index;
             SaveExamNavigation();
         }
         QueueUi(ShowExam);
@@ -58,9 +58,9 @@ public sealed partial class ExamClientDemo
 
     private void ToggleReview(UiLayoutView view)
     {
-        if (activeExam == null || examDraft == null || DeadlineReached || submitting ||
-            view.submitDialog.activeInHierarchy || attemptQuestions.Length == 0) return;
-        var id = attemptQuestions[activeQuestion].id;
+        if (examSession.Exam == null || examSession.Draft == null || DeadlineReached || submitting ||
+            view.submitDialog.activeInHierarchy || examSession.Questions.Length == 0) return;
+        var id = examSession.Questions[examSession.QuestionIndex].id;
         if (!reviewQuestions.Remove(id)) reviewQuestions.Add(id);
         SaveExamNavigation();
         RefreshReviewButton();
@@ -73,8 +73,8 @@ public sealed partial class ExamClientDemo
 
     private void RefreshReviewButton()
     {
-        var hasQuestion = attemptQuestions.Length > 0;
-        var marked = hasQuestion && reviewQuestions.Contains(attemptQuestions[activeQuestion].id);
+        var hasQuestion = examSession.Questions.Length > 0;
+        var marked = hasQuestion && reviewQuestions.Contains(examSession.Questions[examSession.QuestionIndex].id);
         foreach (var view in uiRoot.Views)
         {
             view.markReview.interactable = hasQuestion && !DeadlineReached && !submitting;
@@ -86,38 +86,38 @@ public sealed partial class ExamClientDemo
     {
         questionFilter = QuestionFilter.All;
         reviewQuestions.Clear();
-        activeQuestion = 0;
-        var json = PlayerPrefs.GetString(examDraft.NavigationKey, "");
-        if (string.IsNullOrEmpty(json) || attemptQuestions.Length == 0) return;
+        examSession.QuestionIndex = 0;
+        var json = PlayerPrefs.GetString(examSession.Draft.NavigationKey, "");
+        if (string.IsNullOrEmpty(json) || examSession.Questions.Length == 0) return;
         ExamNavigationState saved;
         try { saved = JsonUtility.FromJson<ExamNavigationState>(json); }
         catch (ArgumentException) { return; }
         if (saved == null) return;
-        var validIds = new HashSet<long>(attemptQuestions.Select(question => question.id));
+        var validIds = new HashSet<long>(examSession.Questions.Select(question => question.id));
         if (saved.reviewQuestionIds != null)
             reviewQuestions.UnionWith(saved.reviewQuestionIds.Where(validIds.Contains));
-        var index = Array.FindIndex(attemptQuestions, question => question.id == saved.lastQuestionId);
+        var index = Array.FindIndex(examSession.Questions, question => question.id == saved.lastQuestionId);
         if (index < 0) return;
-        activeQuestion = index;
-        if (!draftWriteFailed)
-            SetStatus($"已恢复作答 · 第 {activeQuestion + 1} / {attemptQuestions.Length} 题");
+        examSession.QuestionIndex = index;
+        if (!examSession.DraftWriteFailed)
+            SetStatus($"已恢复作答 · 第 {examSession.QuestionIndex + 1} / {examSession.Questions.Length} 题");
     }
 
     private void SaveExamNavigation()
     {
         var state = new ExamNavigationState
         {
-            lastQuestionId = attemptQuestions[activeQuestion].id,
+            lastQuestionId = examSession.Questions[examSession.QuestionIndex].id,
             reviewQuestionIds = reviewQuestions.ToArray()
         };
-        PlayerPrefs.SetString(examDraft.NavigationKey, JsonUtility.ToJson(state));
+        PlayerPrefs.SetString(examSession.Draft.NavigationKey, JsonUtility.ToJson(state));
         PlayerPrefs.Save();
     }
 
     private void HandleExamInput()
     {
         var view = uiRoot.View;
-        if (examDraft == null || !view.pages[(int)UiPage.Exam].activeInHierarchy) return;
+        if (examSession.Draft == null || !view.pages[(int)UiPage.Exam].activeInHierarchy) return;
         if (Application.isMobilePlatform || view.submitDialog.activeInHierarchy ||
             (uiRoot.LayoutMode == UiLayoutMode.Mobile && view.questionDrawer.activeInHierarchy)) return;
 

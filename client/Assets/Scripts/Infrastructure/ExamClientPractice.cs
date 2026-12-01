@@ -54,7 +54,7 @@ public sealed partial class ExamClientDemo
 
     private void OpenPractice()
     {
-        if (role != "Student" || activeExam != null || startingExam) return;
+        if (role != "Student" || examSession.Exam != null || startingExam) return;
         if (uiRoot.View.practice.gameObject.activeInHierarchy) return;
         ShowPage(UiPage.Practice);
         StartCoroutine(LoadPractice());

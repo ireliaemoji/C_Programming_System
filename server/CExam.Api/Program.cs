@@ -8,7 +8,8 @@ using MySqlConnector;
 var issueStudentActivation = args.FirstOrDefault() == "issue-student-activation";
 var issueTeacherInvite = args.FirstOrDefault() == "issue-teacher-invite";
 var administerClasses = args.FirstOrDefault() == "class-admin";
-var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses ? [] : args);
+var administerSchools = args.FirstOrDefault() == "school-admin";
+var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses || administerSchools ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
@@ -18,8 +19,15 @@ builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher
 builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
 builder.Services.AddSingleton(services => new ExamDatabase(connectionString,
     services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
-builder.Services.AddSingleton(services => new ExamStore(connectionString, services.GetRequiredService<ExamDatabase>(),
-    !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+builder.Services.AddSingleton(services => new QuestionStore(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new PracticeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new TeacherClassStore(connectionString, services.GetRequiredService<ExamDatabase>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+builder.Services.AddSingleton(services => new ExamPublication(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamAttempts(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamSettlement(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new GradeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ProgramJudgeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new TeacherGradeReportQuery(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new AccountStore(connectionString,
     services.GetRequiredService<ExamDatabase>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
     services.GetRequiredService<IDataProtectionProvider>()));
@@ -41,9 +49,15 @@ builder.Services.AddSingleton<QuestionImportService>();
 builder.Services.AddSingleton(services => new SchoolIdentity(connectionString, services.GetRequiredService<ExamDatabase>()));
 
 builder.Services.AddSingleton(services => new TeacherSchool(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new SchoolRoster(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new SchoolClassMembership(connectionString, services.GetRequiredService<ExamDatabase>()));
 
 await using var app = builder.Build();
+if (administerSchools)
+{
+    Environment.ExitCode = await app.Services.GetRequiredService<SchoolRoster>().AdminAsync(args[1..], CancellationToken.None);
+    return;
+}
 if (administerClasses)
 {
     Environment.ExitCode = await ClassAdministration.RunAsync(connectionString,
@@ -109,6 +123,7 @@ app.UseAuthorization();
 app.MapAccounts();
 SchoolIdentity.Map(app);
 TeacherSchool.Map(app);
+SchoolRoster.Map(app);
 SchoolClassMembership.Map(app);
 
 var api = app.MapGroup("/api").RequireAuthorization();
@@ -144,188 +159,17 @@ app.MapGet("/health/judge", async (IConfiguration configuration, DockerProgramJu
         : Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
 });
 
-teacher.MapGet("/questions", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetTeacherQuestionsAsync(user.UserId(), cancellationToken));
-});
+QuestionsEndpoints.Map(teacher);
 
-teacher.MapPost("/questions", async (QuestionInput request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (ExamQuestionTypes.Validate(request) is { } message) return Results.BadRequest(new { message });
-    return Results.Ok(new { id = await store.CreateQuestionAsync(user.UserId(), request, cancellationToken) });
-});
+ExamsEndpoints.Map(teacher, api);
 
-teacher.MapPut("/questions/{id:long}", async (long id, QuestionInput request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (ExamQuestionTypes.Validate(request) is { } message) return Results.BadRequest(new { message });
-    return await store.UpdateQuestionAsync(user.UserId(), id, request, cancellationToken) ? Results.Ok() : Results.NotFound();
-});
+teacher.MapTeacherGradeReports();
 
-teacher.MapPost("/questions/import", async (HttpRequest http, ClaimsPrincipal user, ExamStore store, QuestionImportService importer, CancellationToken cancellationToken) =>
-{
-    if (!http.HasFormContentType) return Results.BadRequest(new { message = "请使用 multipart/form-data 上传 CSV 或 XLSX 题库文件。" });
-    var form = await http.ReadFormAsync(cancellationToken);
-    var file = form.Files.GetFile("file");
-    if (file is null || file.Length == 0 || file.Length > 5 * 1024 * 1024) return Results.BadRequest(new { message = "文件不能为空且不能超过5MB。" });
-    await using var stream = file.OpenReadStream();
-    var parsed = await importer.ParseAsync(stream, file.FileName, cancellationToken);
-    if (parsed.Errors.Count > 0) return Results.BadRequest(new { errors = parsed.Errors });
-    var count = await store.CreateQuestionsAsync(user.UserId(), parsed.Rows, cancellationToken);
-    return Results.Ok(new { imported = count, visibility = "TeacherPrivate" });
-});
+GradingEndpoints.Map(teacher, api);
 
-teacher.MapPost("/exams", async (ExamCreateRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200) return Results.BadRequest(new { message = "考试标题不能为空且不能超过200个字符。" });
-    try { return Results.Ok(new { id = await store.CreateExamAsync(user.UserId(), request, cancellationToken) }); }
-    catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
-});
+ClassesEndpoints.Map(teacher);
 
-teacher.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetTeacherExamsAsync(user.UserId(), cancellationToken));
-});
-
-teacher.MapGet("/exams/{id:long}/attempts", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetTeacherAttemptsAsync(user.UserId(), id, cancellationToken));
-});
-
-teacher.MapGet("/exams/{id:long}/grade-report", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
-{
-    var report = await store.GetTeacherGradeReportAsync(user.UserId(), id, ct);
-    return report is null ? Results.NotFound() : Results.Ok(report);
-});
-
-teacher.MapGet("/exams/{id:long}/grade-report.csv", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
-{
-    var report = await store.GetTeacherGradeReportAsync(user.UserId(), id, ct);
-    return report is null ? Results.NotFound() : Results.File(System.Text.Encoding.UTF8.GetBytes(report.ToCsv()),
-        "text/csv; charset=utf-8", $"exam-{id}-grades.csv");
-});
-
-teacher.MapPost("/exams/{id:long}/publish-grades", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var published = await store.PublishTeacherGradesAsync(user.UserId(), id, cancellationToken);
-    return published is null ? Results.NotFound() : published.Value ? Results.Ok(new { published = true }) : Results.Conflict(new { message = "请在考试结束、评测完成并处理系统错误后发布成绩。" });
-});
-
-teacher.MapPost("/exams/{id:long}/close", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return await store.CloseUntimedExamAsync(user.UserId(), id, cancellationToken)
-        ? Results.Ok()
-        : Results.Conflict(new { message = "只有本人已开放且未设置截止时间的考试可以手动结束。" });
-});
-
-teacher.MapGet("/attempts/{id:long}/answers", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var answers = await store.GetReviewAnswersAsync(user.UserId(), id, teacher: true, cancellationToken);
-    return answers is null ? Results.NotFound() : Results.Ok(answers);
-});
-
-teacher.MapPost("/attempts/{attemptId:long}/answers/{questionId:long}/grade", async (long attemptId, long questionId, GradeAnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (request.Points is not int points) return Results.BadRequest(new { message = "请选择要给的分值。" });
-    try
-    {
-        var result = await store.GradeTeacherAnswerAsync(user.UserId(), attemptId, questionId, points, request.Feedback, cancellationToken);
-        return result is null ? Results.NotFound() : Results.Ok(result);
-    }
-    catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
-});
-
-teacher.MapPost("/classes", async (ClassCreateRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 120) return Results.BadRequest(new { message = "班级名称不能为空且不能超过120个字符。" });
-    var id = await store.CreateClassAsync(user.UserId(), request.Name, cancellationToken);
-    return id is null ? Results.Conflict(new { message = "请先完成教师学校授权。" }) : Results.Ok(new { id });
-});
-
-teacher.MapGet("/classes", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetTeacherClassesAsync(user.UserId(), cancellationToken));
-});
-
-teacher.MapPost("/classes/{id:long}/members", async (long id, ClassMemberRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (request.Usernames is null || request.Usernames.Count == 0) return Results.BadRequest(new { message = "至少需要一个学生账号。" });
-    try { return Results.Ok(new { added = await store.AddClassMembersAsync(user.UserId(), id, request.Usernames, cancellationToken) }); }
-    catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
-});
-
-api.MapGet("/questions", async (ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetQuestionsAsync(cancellationToken));
-});
-
-api.MapGet("/practice-review", async (ClaimsPrincipal user, ExamStore store, CancellationToken ct) =>
-{
-    return Results.Ok(await store.GetPracticeReviewAsync(user.UserId(), ct));
-}).RequireAuthorization("Student");
-
-api.MapPost("/questions/{id:long}/answer", async (long id, AnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (request.SelectedOption is < 1 or > 4) return Results.BadRequest(new { message = "选项必须是 1 到 4。" });
-    var result = await store.SaveAnswerAsync(user.UserId(), id, request.SelectedOption, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(result);
-});
-
-api.MapGet("/exams", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetExamsAsync(user.UserId(), cancellationToken));
-});
-
-api.MapPost("/exams/{id:long}/start", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var attempt = await store.StartAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
-    return attempt is null ? Results.NotFound() : Results.Ok(attempt);
-});
-
-api.MapGet("/exam-attempts/{id:long}", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var attempt = await store.GetAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
-    return attempt is null ? Results.NotFound() : Results.Ok(attempt);
-});
-
-api.MapGet("/exam-attempts/{id:long}/questions", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var questions = await store.GetAttemptQuestionsAsync(user.UserId(), id, cancellationToken);
-    return questions is null ? Results.NotFound() : Results.Ok(questions);
-});
-
-api.MapPost("/exam-attempts/{id:long}/answers", async (long id, ExamAnswerRequest request, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    if (request.AnswerText?.Length > ExamQuestionTypes.MaxCodeCharacters || request.SelectedOption is < 0 or > 4)
-        return Results.BadRequest(new { message = "选项或文本答案超出有效范围。" });
-    if (request.Revision is null or <= 0) return Results.BadRequest(new { message = "答案版本必须为正整数。" });
-    return await store.SaveExamAnswerAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, request, cancellationToken) switch
-    {
-        ExamAnswerSave.Saved => Results.Ok(),
-        ExamAnswerSave.Invalid => Results.BadRequest(new { message = "答案格式不符合题型。" }),
-        ExamAnswerSave.Stale => Results.Conflict(new { code = "stale_revision", message = "服务器已有相同或更新的答案版本。" }),
-        ExamAnswerSave.SessionChanged => Results.Conflict(new { code = "attempt_session_changed", message = "当前登录会话没有答卷写入权限，请从考试列表重新进入。" }),
-        _ => Results.NotFound()
-    };
-});
-
-api.MapPost("/exam-attempts/{id:long}/submit", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var submission = await store.SubmitAttemptAsync(user.UserId(), id, user.FindFirstValue(AccountAuthentication.SessionClaim)!, cancellationToken);
-    if (submission.SessionChanged)
-        return Results.Conflict(new { code = "attempt_session_changed", message = "当前登录会话没有答卷写入权限，请从考试列表重新进入。" });
-    return submission.Result is null ? Results.NotFound() : Results.Ok(submission.Result);
-});
-
-api.MapGet("/grades", async (ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    return Results.Ok(await store.GetGradesAsync(user.UserId(), cancellationToken));
-});
-
-api.MapGet("/grades/{id:long}/answers", async (long id, ClaimsPrincipal user, ExamStore store, CancellationToken cancellationToken) =>
-{
-    var answers = await store.GetReviewAnswersAsync(user.UserId(), id, teacher: false, cancellationToken);
-    return answers is null ? Results.NotFound() : Results.Ok(answers);
-}).RequireAuthorization("Student");
+PracticeEndpoints.Map(api);
 
 app.Run();
 

@@ -26,7 +26,7 @@ public sealed partial class ExamClientDemo
         var score = questions.All(question => question != null && question.isPublished)
             ? $"{questions.Sum(question => (long)question.points)} 分（按当前题库）" : "以发布时题库为准";
         var classNames = (request.classIds ?? System.Array.Empty<long>())
-            .Select(id => classes.Find(item => item.id == id) is ClassDto item ? $"{item.name}（#{id}）" : $"#{id}")
+            .Select(id => System.Array.Find(teacherWorkspace.Classes, item => item.id == id) is ClassDto item ? $"{item.name}（#{id}）" : $"#{id}")
             .ToArray();
         var audience = classNames.Length > 0 ? "班级：" + string.Join("、", classNames) : "";
         if (request.studentIds != null)

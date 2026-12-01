@@ -359,3 +359,17 @@ MySQL 在本机 3307 通过认证查询。原 API 缺少评测健康接口，已
 2026-12-01 核对本地工作区和远端验收提交，更新[学校与班级阶段状态](tasks/2026-12-01-school-identity-and-class.md#阶段状态)和阶段剩余需求。
 
 2026-12-01 按用户要求整理学校与班级交付。补充 [B 机交接](tasks/2026-12-01-school-identity-and-class.md#b-机交接) 和管理员复验脚本。交付构建通过，A 机新隔离库的管理员复验通过。
+
+2026-12-01 对照远端 `86ca7a1`、需求分析及 A/B 验收记录，更新 README、学校任务书和阶段剩余需求。A 机本轮在临时输出目录重新构建 API 成功。数据库、Unity 与 B 机验收沿用现有证据，参见 [验收交付状态复核](issues-and-solutions.md#2026-12-01-验收交付状态复核)。
+
+2026-12-01 实施学校开通、教师名单授权、CSV 预览与批量发码、未绑定名单补发与纠错，以及已绑定争议核对记录。迁移 009 新增授权字段与操作记录。操作说明见 [学校名单操作](tasks/2026-12-01-school-identity-and-class.md#本轮操作)，实测见 [A 机名单验收](validation/2026-12-01-A-school-roster.md)。
+
+2026-12-01 新增 [Unity 客户端解耦方案](design/unity-client-decoupling.md)，明确功能模块、页面生命周期、首个迁移页面和验收标准。按用户要求更新协作规则并禁用 `ponytail`。本轮为设计文档更新。
+
+2026-12-01 实施解耦第一阶段。两套教师班级页设置固定入口，名单预制体和交互状态由独立 View 与 Presenter 管理，接口封装复用会话和 HTTP 发送。名单入口与状态已从列表刷新和账号表单迁出。见 [验证记录](validation/2026-12-01-A-roster-decoupling.md)。
+
+2026-12-01 对照本机 Unity 项目与三个 GitHub 实现，形成 [两端模块化方案](design/client-server-modularization.md)。首批将服务端成绩报表路由、只读查询及 CSV 从 `ExamStore` 迁入 Reporting。A 机在隔离 MySQL 上完成前后回归。见 [验收记录](validation/2026-12-01-A-reporting-module.md)。
+
+2026-12-01 继续迁移两端模块。Unity 增加账号和学校界面控制器、按页刷新的教师工作台和答卷会话。API 路由按功能注册，原 `ExamStore` 拆成题库、练习、班级、发卷、答卷、评分和评测组件。见 [当前运行图](design/client-server-modularization.md#当前框架和运行流程) 与 [A 机验证](validation/2026-12-01-A-client-server-modules.md)。
+
+2026-12-01 按用户要求将迁移 009、教师名单与两端模块化整理到 `codex/combined-exam-acceptance`。提交范围为代码、Unity 资源、交接与验收文档和名单回归脚本。B 机复验步骤已更新，见 [验收交接](tasks/2026-12-01-school-identity-and-class.md#b-机交接)。

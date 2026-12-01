@@ -8,6 +8,8 @@
 
 本地演示账号：学生 `student / student123`，教师 `teacher / teacher123`。教师账号由 API 首次访问业务接口时幂等创建，仅用于本地测试。
 
+2026-12-01 交付至验收分支 `codex/combined-exam-acceptance` 的范围包括账户、混合考试、练习与报表、学校身份和课程班管理，以及以 `86ca7a1` 为基线的名单迁移 009 与两端模块化。B 机统一验收待执行。见 [验收交接](docs/tasks/2026-12-01-school-identity-and-class.md#b-机交接)。
+
 第一阶段环境收尾已实施：A/B 使用固定的 MySQL 8.4.9 Docker 镜像、回环端口和各自 `.env` 私密配置；`tools/check-environment.ps1` 默认只读检查，`tools/start-local.ps1` 负责启动项目数据库和本机 API。A/B 的 Docker、API、持久化和 Unity 健康请求均已验证；B 机已验收独立空卷、环境检查、业务权限及 Unity 与真实 API 的考试收尾，见 [合并前验收](docs/validation/2026-11-28-B-merge-acceptance.md)。
 
 本项目是系统级仓库；本机路径和唯一工作区规则见 [唯一开发工作区](docs/development-workspace.md)。客户端与服务端在仓库根目录下同级，旧的 `C:\UnityProject\C_Client` 已删除。
@@ -30,6 +32,8 @@
 - `docs/tasks/next-implementation.md`：可交给另一个对话窗口的下一轮实施任务书
 - `docs/tasks/phase2-minimal-business-loop.md`：账户和混合考试阶段的实施状态与 B 机统一复验步骤
 - `docs/design/client-server-design-review.md`：当前客户端和服务端类设计、数据结构及优化建议
+- `docs/design/unity-client-decoupling.md`：客户端模块边界、页面生命周期和分阶段迁移方案
+- `docs/design/client-server-modularization.md`：两端耦合审查、参考项目、目标结构和迁移验收
 - `docs/design/system-development-slice.md`：首个客户端闭环的 API、数据、安全边界和 UI 设计
 - `docs/tasks/2026-12-01-school-identity-and-class.md`：[学校身份与课程班级实施方案](docs/tasks/2026-12-01-school-identity-and-class.md)
 - `docs/tasks/ui-layer-integration.md`：工程内独立 UI 层首版范围和验收步骤
@@ -39,6 +43,8 @@
 - `docs/validation/2026-11-25-workspace-audit.md`：当前工作区改动审查、阶段结论和 B 机交付方式
 
 学生可从首页「学校身份」用学号和个人激活码绑定学校名单。教师可从「教师授权」兑换本校邀请码并创建课程班。绑定学校后，学生可从「学校身份」进入「我的班级」，用班级码预览、确认和查询当前课程班。管理员可用本地命令预检旧班、纳管、转班和归档。发码命令和复验步骤见 [学校身份操作](docs/tasks/2026-12-01-school-identity-and-class.md#本轮操作)。
+
+迁移 009 增加独立的学校开通及名单授权命令。获名单权限的教师可从「班级与成员 → 管理学校名单」预览并导入 CSV、发放个人激活码、补发并纠正未绑定记录。见 [学校名单操作](docs/tasks/2026-12-01-school-identity-and-class.md#本轮操作)。
 
 ## 本地启动
 
@@ -65,8 +71,6 @@
 
 B 机首次部署见 [2026-11-21 验收记录](docs/validation/2026-11-21-B-dce3fcb.md)，环境工具与考试收尾的复验已通过。账户阶段已实施 ASP.NET Core 身份组件、持久会话、本地邮件验证和 Unity 账户界面。填空题、程序设计题、隔离评测和教师评语并入本阶段。详见 [B 机统一验收任务](docs/tasks/2026-11-30-B-combined-exam-acceptance.md)。
 
-A 端已开始系统开发首个客户端闭环，当前实现和限制见 [闭环设计](docs/design/system-development-slice.md)；真实数据库和 Unity PlayMode 复验完成前，不宣称业务流程已通过。
-
 业务层已继续扩展教师题库维护、组卷、学生考试会话、答案保存和客观题交卷评分；接口验证见 [考试业务层验收](docs/validation/2026-11-23-exam-business-slice.md)。
 
 当前业务层还包括教师班级、学生成员、考试时间窗口和学生成绩查询；验证见 [班级考试成绩验收](docs/validation/2026-11-23-class-exam-grade-slice.md)。
@@ -75,7 +79,7 @@ Unity `SampleScene` 使用 PC 布局，`MobileScene` 使用手机布局。两端
 
 学生可从首页或导航进入自主练习。每组最多 5 道公开单选题，支持即时判题、订正、查看本组统计和复练错题。自主练习支持正确答案、解析和跨登录错题本。教师可从考试答卷页进入「成绩汇总」并导出 CSV。阶段交付与剩余需求见 [阶段收尾](docs/tasks/2026-11-30-phase-closeout.md)。
 
-UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。使用 Unity 的 `CExam/Build/Windows` 或 `CExam/Build/Android` 打包对应启动场景。缩放与素材说明见 [基准布局](docs/design/ui-prefab-reference-layout.md)，[渲染和隔离播放器验收](docs/validation/2026-11-24-ui-reference-layout.md)已通过，正式 API 联调、移动真机和 B 端仍待验收。后续步骤见 [UI 交接](docs/tasks/ui-layer-integration.md)。
+UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。Unity 的 `CExam/Build/Windows` 和 `CExam/Build/Android` 菜单对应两套启动场景。A 机已有 Windows 构建证据，以及两套布局连接真实测试 API 的多项 PlayMode 记录。当前验收版本的 B 机回归、Android 构建和真机体验待验证。见 [平台构建记录](docs/validation/2026-11-30-A-ui-prefab-split.md)与[阶段收尾验证](docs/validation/2026-11-30-A-phase-closeout.md)。
 
 教师在已发布考试中可批改已交卷的单选题。考试结束后，教师确认开放，学生可从成绩页查看自己的答卷与失分明细。见 [批改与回看验收](docs/validation/2026-11-25-grading-review.md)。
 

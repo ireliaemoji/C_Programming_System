@@ -1,0 +1,109 @@
+using MySqlConnector;
+
+internal sealed class ExamPublication(string connectionString, ExamDatabase database)
+{
+    public async Task<long> CreateExamAsync(long teacherId, ExamCreateRequest request, CancellationToken cancellationToken)
+    {
+        await database.EnsureReadyAsync(cancellationToken);
+        if (request.QuestionIds is null || request.QuestionIds.Count == 0) throw new ArgumentException("考试至少需要一道题目。");
+        if (request.QuestionIds.Distinct().Count() != request.QuestionIds.Count) throw new ArgumentException("考试题目不能重复。");
+        if (request.StartAt.HasValue && request.EndAt.HasValue && request.EndAt <= request.StartAt)
+            throw new ArgumentException("考试结束时间必须晚于开始时间。");
+        if (request.StartDelayMinutes is < 0 || request.DurationMinutes is < 0 ||
+            ((request.StartDelayMinutes.HasValue || request.DurationMinutes.HasValue) && (request.StartAt.HasValue || request.EndAt.HasValue)))
+            throw new ArgumentException("请使用有效的延迟和时长，或直接指定考试起止时间。");
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        var startAt = request.StartAt?.UtcDateTime;
+        var endAt = request.EndAt?.UtcDateTime;
+        if (request.StartDelayMinutes.HasValue || request.DurationMinutes.HasValue)
+        {
+            await using var clock = new MySqlCommand("SELECT UTC_TIMESTAMP()", connection);
+            var now = (DateTime)(await clock.ExecuteScalarAsync(cancellationToken))!;
+            startAt = now.AddMinutes(request.StartDelayMinutes ?? 0);
+            if (request.DurationMinutes is > 0) endAt = startAt.Value.AddMinutes(request.DurationMinutes.Value);
+        }
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        try
+        {
+            await ClassAdministration.LockAsync(connection, transaction, cancellationToken);
+            await using var create = new MySqlCommand("INSERT INTO exams(title, created_by, is_published, start_at, end_at) VALUES (@title, @teacher, TRUE, @start, @end); SELECT LAST_INSERT_ID();", connection, transaction);
+            create.Parameters.AddWithValue("@title", request.Title.Trim());
+            create.Parameters.AddWithValue("@teacher", teacherId);
+            create.Parameters.AddWithValue("@start", (object?)startAt ?? DBNull.Value);
+            create.Parameters.AddWithValue("@end", (object?)endAt ?? DBNull.Value);
+            var examId = Convert.ToInt64(await create.ExecuteScalarAsync(cancellationToken));
+            for (var index = 0; index < request.QuestionIds.Count; index++)
+            {
+                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition) SELECT @exam, id, @order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
+                add.Parameters.AddWithValue("@exam", examId);
+                add.Parameters.AddWithValue("@teacher", teacherId);
+                add.Parameters.AddWithValue("@question", request.QuestionIds[index]);
+                add.Parameters.AddWithValue("@order", index + 1);
+                if (await add.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或未发布的题目。");
+            }
+            await using var maxScore = new MySqlCommand("SELECT SUM(points) FROM exam_questions WHERE exam_id=@exam", connection, transaction);
+            maxScore.Parameters.AddWithValue("@exam", examId);
+            if (Convert.ToInt64(await maxScore.ExecuteScalarAsync(cancellationToken)) > int.MaxValue)
+                throw new ArgumentException("整份试卷的总分过大。");
+            var studentIds = new HashSet<long>(request.StudentIds ?? []);
+            if (request.ClassIds is not null)
+            {
+                foreach (var classId in request.ClassIds.Distinct())
+                {
+                    await using var open = new MySqlCommand(
+                        "SELECT 1 FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE", connection, transaction);
+                    open.Parameters.AddWithValue("@class", classId);
+                    open.Parameters.AddWithValue("@teacher", teacherId);
+                    if (await open.ExecuteScalarAsync(cancellationToken) is null)
+                        throw new ArgumentException("考试包含不存在、已关闭或不属于当前教师的班级。");
+
+                    await using var members = new MySqlCommand("SELECT cm.user_id FROM class_members cm JOIN classes c ON c.id=cm.class_id LEFT JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id WHERE c.id=@class AND c.teacher_id=@teacher AND c.is_open=TRUE AND (c.school_id IS NULL OR r.user_id IS NOT NULL)", connection, transaction);
+                    members.Parameters.AddWithValue("@class", classId); members.Parameters.AddWithValue("@teacher", teacherId);
+                    await using var memberReader = await members.ExecuteReaderAsync(cancellationToken);
+                    while (await memberReader.ReadAsync(cancellationToken)) studentIds.Add(memberReader.GetInt64(0));
+                    await memberReader.DisposeAsync();
+                }
+            }
+            if (studentIds.Count == 0) throw new ArgumentException("考试必须指定至少一个学生或班级，避免题目意外公开。");
+            foreach (var studentId in studentIds)
+            {
+                await using var assign = new MySqlCommand("INSERT INTO exam_assignments(exam_id,user_id)                     SELECT @exam,u.id FROM app_users u                     LEFT JOIN teacher_school_grants g ON g.user_id=@teacher AND g.redeemed_at IS NOT NULL                     WHERE u.id=@student AND u.role='Student' AND                         (g.user_id IS NULL OR EXISTS (                             SELECT 1 FROM class_members cm                             JOIN classes c ON c.id=cm.class_id                             JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id                             WHERE cm.user_id=u.id AND c.teacher_id=@teacher AND c.school_id=g.school_id AND c.is_open=TRUE                         ))", connection, transaction);
+                assign.Parameters.AddWithValue("@exam", examId); assign.Parameters.AddWithValue("@student", studentId);
+                assign.Parameters.AddWithValue("@teacher", teacherId);
+                if (await assign.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或不在当前教师授权范围内的学生。");
+            }
+            await transaction.CommitAsync(cancellationToken);
+            return examId;
+        }
+        catch { await transaction.RollbackAsync(cancellationToken); throw; }
+    }
+
+    public async Task<IReadOnlyList<ExamSummary>> GetExamsAsync(long studentId, CancellationToken cancellationToken)
+    {
+        await database.EnsureReadyAsync(cancellationToken);
+        var result = new List<ExamSummary>();
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(eq.question_id), e.start_at, e.end_at, MAX(a.status), UTC_TIMESTAMP(6), MAX(a.id) FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id WHERE e.is_published=TRUE AND ea.user_id=@student GROUP BY e.id, e.title, e.start_at, e.end_at ORDER BY e.id DESC", connection);
+        command.Parameters.AddWithValue("@student", studentId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new ExamSummary(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5), AsUtc(reader.GetDateTime(6)), reader.IsDBNull(7) ? null : reader.GetInt64(7)));
+        return result;
+    }
+
+    public async Task<IReadOnlyList<TeacherExamRecord>> GetTeacherExamsAsync(long teacherId, CancellationToken cancellationToken)
+    {
+        await database.EnsureReadyAsync(cancellationToken);
+        var result = new List<TeacherExamRecord>();
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(DISTINCT eq.question_id), COUNT(DISTINCT ea.user_id), e.start_at, e.end_at, e.grades_published, COALESCE(e.end_at <= UTC_TIMESTAMP(), FALSE) FROM exams e LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_assignments ea ON ea.exam_id=e.id WHERE e.created_by=@teacher GROUP BY e.id, e.title, e.start_at, e.end_at, e.grades_published ORDER BY e.id DESC", connection);
+        command.Parameters.AddWithValue("@teacher", teacherId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new TeacherExamRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetBoolean(6), reader.GetBoolean(7)));
+        return result;
+    }
+
+    private static DateTime AsUtc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+}

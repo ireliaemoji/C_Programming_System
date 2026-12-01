@@ -1,4 +1,4 @@
-public sealed class ExamDeadlineWorker(ExamStore store, ILogger<ExamDeadlineWorker> logger) : BackgroundService
+internal sealed class ExamDeadlineWorker(ExamSettlement store, ILogger<ExamDeadlineWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

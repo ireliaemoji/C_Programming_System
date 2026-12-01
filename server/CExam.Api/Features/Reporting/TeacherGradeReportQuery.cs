@@ -2,8 +2,6 @@ using System.Globalization;
 using System.Text;
 using MySqlConnector;
 
-public sealed record PracticeResult(long QuestionId, bool IsCorrect, int CorrectOption, string? Explanation);
-public sealed record PracticeReviewQuestion(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, bool Corrected);
 public sealed record TeacherGradeRow(string StudentUsername, string Status, int? Score, DateTime? SubmittedAt);
 public sealed record TeacherGradeReport(int AssignedCount, int SubmittedCount, int PendingCount, int PublishedCount, decimal? AverageScore, IReadOnlyList<TeacherGradeRow> Rows)
 {
@@ -26,29 +24,9 @@ public sealed record TeacherGradeReport(int AssignedCount, int SubmittedCount, i
     }
 }
 
-public sealed partial class ExamStore
+internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatabase database)
 {
-    public async Task<IReadOnlyList<PracticeReviewQuestion>> GetPracticeReviewAsync(long userId, CancellationToken ct)
-    {
-        await database.EnsureReadyAsync(ct);
-        var result = new List<PracticeReviewQuestion>();
-        await using var connection = new MySqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await using var command = new MySqlCommand("""
-            SELECT q.id, q.stem, q.option_a, q.option_b, q.option_c, q.option_d, r.corrected_at IS NOT NULL
-            FROM practice_review r JOIN questions q ON q.id=r.question_id
-            WHERE r.user_id=@user AND q.is_published=TRUE AND q.visibility='PublicPractice' AND q.question_type='SingleChoice'
-            ORDER BY r.corrected_at IS NOT NULL, r.updated_at DESC, q.id
-            """, connection);
-        command.Parameters.AddWithValue("@user", userId);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            result.Add(new PracticeReviewQuestion(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetBoolean(6)));
-        return result;
-    }
-
-    public async Task<TeacherGradeReport?> GetTeacherGradeReportAsync(long teacherId, long examId, CancellationToken ct)
+    internal async Task<TeacherGradeReport?> GetAsync(long teacherId, long examId, CancellationToken ct)
     {
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);

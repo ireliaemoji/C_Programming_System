@@ -148,7 +148,7 @@ public sealed partial class ExamClientDemo
         {
             var savedId = id == 0 ? JsonUtility.FromJson<QuestionDto>(response).id : id;
             CloseQuestionEditor();
-            StartCoroutine(LoadTeacherData());
+            RefreshTeacherPage(UiPage.Questions);
             SetStatus($"题目 #{savedId} 已保存，可在组卷时填写此编号。");
         });
         questionSaving = false;
@@ -156,8 +156,8 @@ public sealed partial class ExamClientDemo
 
     private void ChangeTextAnswer(UiLayoutView source, string value)
     {
-        if (source != uiRoot.View || submitting || DeadlineReached || examDraft == null || activeQuestion >= attemptQuestions.Length) return;
-        var question = attemptQuestions[activeQuestion];
+        if (source != uiRoot.View || submitting || DeadlineReached || examSession.Draft == null || examSession.QuestionIndex >= examSession.Questions.Length) return;
+        var question = examSession.Questions[examSession.QuestionIndex];
         if (!IsTextQuestion(question)) return;
         var wasAnswered = IsAnswered(question);
         RecordAnswer(question, 0, value);
@@ -168,8 +168,8 @@ public sealed partial class ExamClientDemo
     {
         question.selectedOption = option;
         question.answerText = text;
-        question.revision = ++nextAnswerRevision;
-        pendingAnswers[question.id] = new PendingExamAnswer
+        question.revision = ++examSession.NextRevision;
+        examSession.Pending[question.id] = new PendingExamAnswer
         {
             questionId = question.id, selectedOption = option, answerText = text, revision = question.revision
         };
@@ -187,16 +187,16 @@ public sealed partial class ExamClientDemo
                 _ => "全部题目"
             };
             view.questionNumbers.Clear();
-            for (var index = 0; index < attemptQuestions.Length; index++)
+            for (var index = 0; index < examSession.Questions.Length; index++)
             {
-                var question = attemptQuestions[index];
+                var question = examSession.Questions[index];
                 var answered = IsAnswered(question);
                 var marked = reviewQuestions.Contains(question.id);
                 if ((questionFilter == QuestionFilter.Unanswered && answered) ||
                     (questionFilter == QuestionFilter.Review && !marked)) continue;
                 var target = index;
                 var label = $"{index + 1:00}  {(answered ? "已答" : "未答")}{(marked ? " · 复查" : "")}";
-                view.questionNumbers.Add(label, "", index == activeQuestion ? "当前" : "选择", () =>
+                view.questionNumbers.Add(label, "", index == examSession.QuestionIndex ? "当前" : "选择", () =>
                 {
                     if (submitting || view.submitDialog.activeInHierarchy) return;
                     if (uiRoot.LayoutMode == UiLayoutMode.Mobile) view.CloseQuestionDrawer();
@@ -214,7 +214,7 @@ public sealed partial class ExamClientDemo
         "SystemError" => "评测系统错误", _ => "未作答"
     };
 
-    [Serializable] private sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; }
-    [Serializable] private sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
+    [Serializable] internal sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; }
+    [Serializable] internal sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
     [Serializable] private sealed class CaseResultDto { public int number, points; public string status; }
 }
