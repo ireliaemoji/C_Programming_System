@@ -44,6 +44,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private void Update()
     {
+        TickExamEvents();
         if (examSession.Exam == null || submitting) return;
         if (DeadlineReached)
         {
@@ -190,7 +191,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         StopAutoSave(); ShowPage(UiPage.StudentHome); StartCoroutine(LoadExams());
     }
 
-    private void ShowExamList() { ShowPage(UiPage.Exams); }
+    private void ShowExamList() { ShowPage(UiPage.Exams); ShowStudentHomeWithoutReload(); }
 
     private string WindowText(ExamDto exam) => string.IsNullOrEmpty(exam.startAt) && string.IsNullOrEmpty(exam.endAt) ? "开放时间不限" : $"{exam.startAt ?? "立即"} 至 {exam.endAt ?? "不限"}";
 
@@ -386,6 +387,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         submitting = publishingExam = reviewMutationPending = questionSaving = sessionEnding = false;
         exportingGradeReport = false;
         teacherWorkspace.Clear();
+        ResetExamEventQueue();
+        templates = Array.Empty<TemplateDto>();
+        templateBusy = false;
+        ApplyExamTemplate(null, false);
         foreach (var view in uiRoot.Views)
         {
             view.publishExam.interactable = true;
@@ -421,6 +426,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private void ShowTeacherAttempts(TeacherExamDto exam, TeacherAttemptDto[] attempts)
     {
+        timelineRequest++;
         foreach (var v in uiRoot.Views)
         {
             v.teacherExamList.Clear();
@@ -444,6 +450,8 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                     : $"未交卷　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题";
                 v.teacherExamList.Add(attemptItem.studentUsername, detail, submitted ? "查看答卷" : null,
                     submitted ? () => StartCoroutine(LoadTeacherAnswers(exam, attemptItem)) : (Action)null);
+                v.teacherExamList.Add("考试事件", attemptItem.studentUsername, "查看时间线",
+                    () => StartCoroutine(LoadExamTimeline(exam, attempts, attemptItem)));
             }
             if (attempts.Length == 0) v.teacherExamList.Add("暂无学生答卷", "学生尚未开始这场考试。");
         }
@@ -487,6 +495,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private void ShowTeacherAnswers(TeacherExamDto exam, TeacherAttemptDto attemptItem, ReviewAnswerDto[] answers)
     {
+        timelineRequest++;
         foreach (var v in uiRoot.Views)
         {
             v.gradeEditor.SetActive(false);
@@ -614,7 +623,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private IEnumerator AddMembers(string usernames) { if (selectedClassId <= 0) { SetStatus("请先点击选择班级。"); yield break; } yield return Send($"/api/teacher/classes/{selectedClassId}/members", JsonUtility.ToJson(new ClassMemberRequest { usernames = usernames.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToArray() }), "POST", token, _ => { SetStatus("班级成员已更新。"); RefreshTeacherPage(UiPage.Classes); }); }
     private void PreviewExam(UiLayoutView view)
     {
-        if (publishingExam || pendingPublication != null) return;
+        if (publishingExam || templateBusy || pendingPublication != null) return;
         var title = view.examName.text.Trim();
         var questionIds = ParseIds(view.questionIds.text);
         var studentIds = ParseIdsOrNull(view.studentIds.text);
@@ -645,11 +654,22 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             return;
         }
 
-        pendingPublication = new ExamCreateRequest
+        if (TemplateHasChanges(view))
+        {
+            SetStatus("请先保存模板，或退出模板后直接组卷。");
+            return;
+        }
+        var request = new ExamCreateRequest
         {
             title = title, questionIds = questionIds, studentIds = studentIds, classIds = classIds,
             startDelayMinutes = delay, durationMinutes = duration
         };
+        if (selectedTemplate != null)
+        {
+            StartCoroutine(PreviewExamTemplate(request, selectedTemplate));
+            return;
+        }
+        pendingPublication = request;
         SetPublishDialog(DescribePublication(pendingPublication), true);
         view.cancelPublish.Select();
     }
@@ -672,6 +692,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             ClosePublishDialog();
             SetStatus(code == 0 || code >= 500
                 ? "未收到发布结果。请先刷新已发布考试，再决定是否重新发布。"
+                : code == 409 ? "模板或题目有更新，请重新预览。"
                 : $"发布失败（{code}）。请核对题目与发放对象。");
         });
         publishingExam = false;
@@ -745,6 +766,43 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private void BeginExam(ExamDto exam)
     {
         if (startingExam || examSession.Exam != null) return;
+        if (exam.attemptStatus == "InProgress") OpenExamAttempt(exam);
+        else StartCoroutine(LoadExamInstructions(exam));
+    }
+
+    private IEnumerator LoadExamInstructions(ExamDto exam)
+    {
+        var version = pageVersion;
+        startingExam = true;
+        yield return Send($"/api/exams/{exam.id}/instructions", null, "GET", token, response =>
+        {
+            if (version != pageVersion || currentPage != UiPage.Exams) return;
+            var instructions = JsonUtility.FromJson<ExamInstructionsDto>(response);
+            examSession.Clock.Calibrate(ParseDate(instructions.serverNow));
+            exam.startAt = instructions.startAt;
+            exam.endAt = instructions.endAt;
+            var list = uiRoot.View.examList;
+            list.Clear();
+            list.Add("考前说明", "", "返回考试列表", () => QueueUi(ShowExamList));
+            var detail = $"{instructions.questionCount} 题 · 总分 {instructions.totalPoints}\n{WindowText(exam)}\n" +
+                "截止时间以服务器为准，迟到只使用剩余时间。成绩由教师统一开放。\n" +
+                "作答期间记录窗口焦点、前后台和考试服务连接状态，供负责教师核查。";
+            if (!string.IsNullOrWhiteSpace(instructions.instructions)) detail += "\n\n" + instructions.instructions;
+            list.AddExpanded(instructions.title, detail, instructions.canStart ? "确认开始" : ExamActionLabel(exam),
+                instructions.canStart ? () => OpenExamAttempt(exam) : (Action)null);
+            var scroll = list.GetComponentInParent<ScrollRect>();
+            if (scroll != null)
+            {
+                Canvas.ForceUpdateCanvases();
+                scroll.verticalNormalizedPosition = 1;
+            }
+        });
+        startingExam = false;
+    }
+
+    private void OpenExamAttempt(ExamDto exam)
+    {
+        if (startingExam || examSession.Exam != null) return;
         startingExam = true;
         SetStatus($"正在打开“{exam.title}”…");
         StartCoroutine(StartExam(exam));
@@ -797,6 +855,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             examSession.Deadline = ParseDate(requestedAttempt.endAt) ?? ParseDate(examSession.Exam.endAt);
             LoadDraft();
             RestoreExamNavigation();
+            StartExamEventCapture(requestedAttempt.id);
             opened = true;
             QueueUi(ShowExam);
         });
@@ -1033,7 +1092,8 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     [Serializable] private sealed class ApiErrorDto { public string code; }
     [Serializable] private sealed class ClassCreateRequest { public string name; }
     [Serializable] private sealed class ClassMemberRequest { public string[] usernames; }
-    [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public int startDelayMinutes; public int durationMinutes; }
+    [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public int startDelayMinutes; public int durationMinutes; public long templateId; public string templatePreview; }
+    [Serializable] private sealed class ExamInstructionsDto { public string title, instructions, startAt, endAt, serverNow; public int questionCount, totalPoints; public bool canStart; }
     [Serializable] private sealed class AnswerRequest { public long questionId; public int selectedOption; public long revision; public string answerText; }
     [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; public bool gradingPending; }
     [Serializable] private sealed class GradeAnswerRequest { public int points; public string feedback; }

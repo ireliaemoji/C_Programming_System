@@ -12,6 +12,8 @@
 
 2026-12-02 验收分支增加教师成员分页筛选和管理员撤销误绑，API 首次启动应用迁移 010。见 [成员查询与撤销操作](docs/tasks/2026-12-01-school-identity-and-class.md#查看课程班成员与撤销误绑)。
 
+考试管理已在本地接入试卷模板、考前说明和考试事件时间线。API 首次启动应用迁移 011 和 012。详见 [考试管理实施方案](docs/tasks/2026-12-02-exam-management.md)。
+
 第一阶段环境收尾已实施：A/B 使用固定的 MySQL 8.4.9 Docker 镜像、回环端口和各自 `.env` 私密配置；`tools/check-environment.ps1` 默认只读检查，`tools/start-local.ps1` 负责启动项目数据库和本机 API。A/B 的 Docker、API、持久化和 Unity 健康请求均已验证；B 机已验收独立空卷、环境检查、业务权限及 Unity 与真实 API 的考试收尾，见 [合并前验收](docs/validation/2026-11-28-B-merge-acceptance.md)。
 
 本项目是系统级仓库；本机路径和唯一工作区规则见 [唯一开发工作区](docs/development-workspace.md)。客户端与服务端在仓库根目录下同级，旧的 `C:\UnityProject\C_Client` 已删除。

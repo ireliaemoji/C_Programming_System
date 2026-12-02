@@ -16,6 +16,8 @@
     <EmbeddedResource Include="Database/008_class_administration.sql" />
     <EmbeddedResource Include="Database/009_school_roster.sql" />
     <EmbeddedResource Include="Database/010_school_identity_revocation.sql" />
+    <EmbeddedResource Include="Database/011_exam_templates.sql" />
+    <EmbeddedResource Include="Database/012_exam_events.sql" />
   </ItemGroup>
 
 </Project>

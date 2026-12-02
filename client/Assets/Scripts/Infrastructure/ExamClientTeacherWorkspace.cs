@@ -30,6 +30,7 @@ public sealed partial class ExamClientDemo
             return;
         }
         var overview = page == UiPage.TeacherHome;
+        if (page == UiPage.Publish) StartCoroutine(LoadExamTemplates());
         if (overview || page == UiPage.Classes)
             StartCoroutine(LoadTeacherCollection("/api/teacher/classes", response =>
                 teacherWorkspace.Classes = JsonUtility.FromJson<ClassEnvelope>(WrapItems(response)).items ?? Array.Empty<ClassDto>(),
@@ -211,6 +212,7 @@ public sealed partial class ExamClientDemo
 
     private void RenderTeacherExams()
     {
+        timelineRequest++;
         var view = uiRoot.View;
         view.teacherExamList.Clear();
         foreach (var exam in teacherWorkspace.Exams)

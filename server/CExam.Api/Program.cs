@@ -23,6 +23,8 @@ builder.Services.AddSingleton(services => new QuestionStore(connectionString, se
 builder.Services.AddSingleton(services => new PracticeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new TeacherClassStore(connectionString, services.GetRequiredService<ExamDatabase>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
 builder.Services.AddSingleton(services => new ExamPublication(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamTemplates(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamEvents(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamAttempts(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamSettlement(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new GradeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
@@ -162,6 +164,7 @@ app.MapGet("/health/judge", async (IConfiguration configuration, DockerProgramJu
 QuestionsEndpoints.Map(teacher);
 
 ExamsEndpoints.Map(teacher, api);
+ExamEvents.Map(teacher, api);
 
 teacher.MapTeacherGradeReports();
 

@@ -1,12 +1,19 @@
 using MySqlConnector;
 
+internal sealed class ExamPreviewChangedException : Exception;
+internal sealed record ExamInstructions(string Title, string Instructions, int QuestionCount, int TotalPoints,
+    DateTime? StartAt, DateTime? EndAt, DateTime ServerNow, bool CanStart);
+
 internal sealed class ExamPublication(string connectionString, ExamDatabase database)
 {
     public async Task<long> CreateExamAsync(long teacherId, ExamCreateRequest request, CancellationToken cancellationToken)
     {
         await database.EnsureReadyAsync(cancellationToken);
-        if (request.QuestionIds is null || request.QuestionIds.Count == 0) throw new ArgumentException("考试至少需要一道题目。");
-        if (request.QuestionIds.Distinct().Count() != request.QuestionIds.Count) throw new ArgumentException("考试题目不能重复。");
+        if (request.TemplateId is null or <= 0)
+        {
+            if (request.QuestionIds is not { Count: > 0 } ids) throw new ArgumentException("考试至少需要一道题目。");
+            if (ids.Distinct().Count() != ids.Count) throw new ArgumentException("考试题目不能重复。");
+        }
         if (request.StartAt.HasValue && request.EndAt.HasValue && request.EndAt <= request.StartAt)
             throw new ArgumentException("考试结束时间必须晚于开始时间。");
         if (request.StartDelayMinutes is < 0 || request.DurationMinutes is < 0 ||
@@ -27,9 +34,18 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         try
         {
             await ClassAdministration.LockAsync(connection, transaction, cancellationToken);
+            ExamTemplatePreview? template = null;
+            if (request.TemplateId is long templateId && templateId > 0)
+            {
+                try { template = await ExamTemplates.LoadPreviewAsync(connection, transaction, teacherId, templateId, cancellationToken); }
+                catch (ArgumentException) { throw new ExamPreviewChangedException(); }
+                if (template is null || !string.Equals(template.Preview, request.TemplatePreview, StringComparison.Ordinal))
+                    throw new ExamPreviewChangedException();
+            }
+            var items = template?.Items ?? request.QuestionIds!.Select(id => new ExamTemplateItem(id, null)).ToArray();
             await using var create = new MySqlCommand("""
-                INSERT INTO exams(title, created_by, is_published, start_at, end_at, school_id)
-                VALUES (@title, @teacher, TRUE, @start, @end,
+                INSERT INTO exams(title, created_by, is_published, start_at, end_at, instructions, school_id)
+                VALUES (@title, @teacher, TRUE, @start, @end, @instructions,
                     (SELECT school_id FROM teacher_school_grants WHERE user_id=@teacher AND redeemed_at IS NOT NULL));
                 SELECT LAST_INSERT_ID();
                 """, connection, transaction);
@@ -37,13 +53,15 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             create.Parameters.AddWithValue("@teacher", teacherId);
             create.Parameters.AddWithValue("@start", (object?)startAt ?? DBNull.Value);
             create.Parameters.AddWithValue("@end", (object?)endAt ?? DBNull.Value);
+            create.Parameters.AddWithValue("@instructions", template?.Template.Instructions);
             var examId = Convert.ToInt64(await create.ExecuteScalarAsync(cancellationToken));
-            for (var index = 0; index < request.QuestionIds.Count; index++)
+            for (var index = 0; index < items.Length; index++)
             {
-                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition) SELECT @exam, id, @order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
+                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition) SELECT @exam, id, @order, COALESCE(@points,points), stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
                 add.Parameters.AddWithValue("@exam", examId);
                 add.Parameters.AddWithValue("@teacher", teacherId);
-                add.Parameters.AddWithValue("@question", request.QuestionIds[index]);
+                add.Parameters.AddWithValue("@question", items[index].QuestionId);
+                add.Parameters.AddWithValue("@points", items[index].Points);
                 add.Parameters.AddWithValue("@order", index + 1);
                 if (await add.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或未发布的题目。");
             }
@@ -90,6 +108,29 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             return examId;
         }
         catch { await transaction.RollbackAsync(cancellationToken); throw; }
+    }
+
+    internal async Task<ExamInstructions?> GetInstructionsAsync(long user, long exam, CancellationToken ct)
+    {
+        await database.EnsureReadyAsync(ct);
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new MySqlCommand("""
+            SELECT e.title,COALESCE(e.instructions,''),COUNT(eq.question_id),COALESCE(SUM(eq.points),0),
+                   e.start_at,e.end_at,UTC_TIMESTAMP(6),
+                   (e.start_at IS NULL OR e.start_at<=UTC_TIMESTAMP(6)) AND
+                   (e.end_at IS NULL OR e.end_at>UTC_TIMESTAMP(6))
+            FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id
+            LEFT JOIN exam_questions eq ON eq.exam_id=e.id
+            WHERE e.id=@exam AND ea.user_id=@user AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
+            GROUP BY e.id,e.title,e.instructions,e.start_at,e.end_at
+            """, connection);
+        command.Parameters.AddWithValue("@exam", exam);
+        command.Parameters.AddWithValue("@user", user);
+        await using var row = await command.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct) ? new ExamInstructions(row.GetString(0), row.GetString(1), row.GetInt32(2), row.GetInt32(3),
+            row.IsDBNull(4) ? null : AsUtc(row.GetDateTime(4)), row.IsDBNull(5) ? null : AsUtc(row.GetDateTime(5)),
+            AsUtc(row.GetDateTime(6)), row.GetBoolean(7)) : null;
     }
 
     public async Task<IReadOnlyList<ExamSummary>> GetExamsAsync(long studentId, CancellationToken cancellationToken)

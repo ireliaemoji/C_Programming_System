@@ -10,7 +10,7 @@ public sealed record QuestionRecord(long Id, string Stem, string OptionA, string
 public sealed record TeacherQuestionRecord(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int CorrectOption, bool IsPublished, string Visibility, int Points, string QuestionType, QuestionDefinition? Definition, bool CanEdit);
 public sealed record QuestionInput(string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int CorrectOption, bool IsPublished, string Visibility, int? Points = null, string QuestionType = ExamQuestionTypes.SingleChoice, QuestionDefinition? Definition = null, string? PracticeExplanation = null);
 public sealed record AnswerRequest(int SelectedOption);
-public sealed record ExamCreateRequest(string Title, IReadOnlyList<long> QuestionIds, IReadOnlyList<long>? StudentIds, IReadOnlyList<long>? ClassIds, DateTimeOffset? StartAt, DateTimeOffset? EndAt, int? StartDelayMinutes = null, int? DurationMinutes = null);
+public sealed record ExamCreateRequest(string Title, IReadOnlyList<long>? QuestionIds, IReadOnlyList<long>? StudentIds, IReadOnlyList<long>? ClassIds, DateTimeOffset? StartAt, DateTimeOffset? EndAt, int? StartDelayMinutes = null, int? DurationMinutes = null, long? TemplateId = null, string? TemplatePreview = null);
 public sealed record ClassCreateRequest(string Name);
 public sealed record ClassMemberRequest(IReadOnlyList<string> Usernames);
 public sealed record ClassRecord(long Id, string Name, string JoinCode, bool IsOpen, int MemberCount, string? School);

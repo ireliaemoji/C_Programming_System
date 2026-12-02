@@ -8,6 +8,7 @@ public sealed partial class ExamClientDemo
 
     private void BindPublishPreview(UiLayoutView view)
     {
+        BindExamTemplates(view);
         view.publishExam.onClick.AddListener(() => PreviewExam(view));
         view.confirmPublish.onClick.AddListener(() => StartCoroutine(PublishExam()));
         view.cancelPublish.onClick.AddListener(() =>
@@ -20,11 +21,12 @@ public sealed partial class ExamClientDemo
         view.confirmPublish.navigation = new Navigation { mode = Navigation.Mode.Explicit, selectOnLeft = view.cancelPublish };
     }
 
-    private string DescribePublication(ExamCreateRequest request)
+    private string DescribePublication(ExamCreateRequest request, int? templateTotal = null)
     {
         var questions = request.questionIds.Select(id => teacherQuestions.FirstOrDefault(question => question.id == id)).ToArray();
-        var score = questions.All(question => question != null && question.isPublished)
-            ? $"{questions.Sum(question => (long)question.points)} 分（按当前题库）" : "以发布时题库为准";
+        var score = templateTotal.HasValue ? $"{templateTotal} 分"
+            : questions.All(question => question != null && question.isPublished)
+                ? $"{questions.Sum(question => (long)question.points)} 分（按当前题库）" : "以发布时题库为准";
         var classNames = (request.classIds ?? System.Array.Empty<long>())
             .Select(id => System.Array.Find(teacherWorkspace.Classes, item => item.id == id) is ClassDto item ? $"{item.name}（#{id}）" : $"#{id}")
             .ToArray();

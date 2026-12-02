@@ -4,10 +4,27 @@ internal static class ExamsEndpoints
 {
     internal static void Map(RouteGroupBuilder teacher, RouteGroupBuilder api)
     {
+        teacher.MapGet("/exam-templates", async (ClaimsPrincipal user, ExamTemplates templates, CancellationToken ct) =>
+            Results.Ok(await templates.ListAsync(user.UserId(), ct)));
+        teacher.MapPost("/exam-templates", (ExamTemplateInput input, ClaimsPrincipal user, ExamTemplates templates, CancellationToken ct) =>
+            SaveTemplate(null, input, user, templates, ct));
+        teacher.MapPut("/exam-templates/{id:long}", (long id, ExamTemplateInput input, ClaimsPrincipal user, ExamTemplates templates, CancellationToken ct) =>
+            SaveTemplate(id, input, user, templates, ct));
+        teacher.MapGet("/exam-templates/{id:long}/preview", async (long id, ClaimsPrincipal user, ExamTemplates templates, CancellationToken ct) =>
+        {
+            try
+            {
+                var preview = await templates.PreviewAsync(user.UserId(), id, ct);
+                return preview is null ? Results.NotFound() : Results.Ok(preview);
+            }
+            catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
+        });
+
         teacher.MapPost("/exams", async (ExamCreateRequest request, ClaimsPrincipal user, ExamPublication store, CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 200) return Results.BadRequest(new { message = "考试标题不能为空且不能超过200个字符。" });
             try { return Results.Ok(new { id = await store.CreateExamAsync(user.UserId(), request, cancellationToken) }); }
+            catch (ExamPreviewChangedException) { return Results.Conflict(new { message = "模板或题目有更新，请重新预览。" }); }
             catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
         });
 
@@ -32,6 +49,12 @@ internal static class ExamsEndpoints
         {
             return Results.Ok(await store.GetExamsAsync(user.UserId(), cancellationToken));
         });
+
+        api.MapGet("/exams/{id:long}/instructions", async (long id, ClaimsPrincipal user, ExamPublication store, CancellationToken ct) =>
+        {
+            var instructions = await store.GetInstructionsAsync(user.UserId(), id, ct);
+            return instructions is null ? Results.NotFound() : Results.Ok(instructions);
+        }).RequireAuthorization("Student");
 
         api.MapPost("/exams/{id:long}/start", async (long id, ClaimsPrincipal user, ExamAttempts store, CancellationToken cancellationToken) =>
         {
@@ -73,5 +96,16 @@ internal static class ExamsEndpoints
                 return Results.Conflict(new { code = "attempt_session_changed", message = "当前登录会话没有答卷写入权限，请从考试列表重新进入。" });
             return submission.Result is null ? Results.NotFound() : Results.Ok(submission.Result);
         });
+    }
+
+    private static async Task<IResult> SaveTemplate(long? id, ExamTemplateInput input, ClaimsPrincipal user, ExamTemplates templates, CancellationToken ct)
+    {
+        try
+        {
+            var template = await templates.SaveAsync(user.UserId(), id, input, ct);
+            return template is null ? Results.NotFound() : Results.Ok(template);
+        }
+        catch (ArgumentException exception) { return Results.BadRequest(new { message = exception.Message }); }
+        catch (InvalidOperationException exception) { return Results.Conflict(new { message = exception.Message }); }
     }
 }
