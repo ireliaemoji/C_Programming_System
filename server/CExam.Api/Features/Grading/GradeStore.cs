@@ -77,12 +77,13 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
                    g.feedback, a.judge_status, a.judge_results, eq.definition
             FROM exam_attempts t
             JOIN exams e ON e.id=t.exam_id
+            LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id
             LEFT JOIN exam_grade_overrides g ON g.attempt_id=t.id AND g.question_id=eq.question_id
             WHERE t.id=@attempt AND t.status='Submitted'
               AND ((@teacher AND e.created_by=@user)
-                   OR (NOT @teacher AND t.user_id=@user AND e.grades_published AND e.end_at <= UTC_TIMESTAMP()))
+                   OR (NOT @teacher AND t.user_id=@user AND ea.access_revoked_at IS NULL AND e.grades_published AND e.end_at <= UTC_TIMESTAMP()))
             ORDER BY eq.sort_order
             """, connection);
         command.Parameters.AddWithValue("@attempt", attemptId);
@@ -108,7 +109,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         var result = new List<GradeRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT a.id,e.title,a.total_score,a.submitted_at FROM exam_attempts a JOIN exams e ON e.id=a.exam_id WHERE a.user_id=@student AND a.status='Submitted' AND e.grades_published=TRUE AND e.end_at <= UTC_TIMESTAMP() ORDER BY a.submitted_at DESC", connection);
+        await using var command = new MySqlCommand("SELECT a.id,e.title,a.total_score,a.submitted_at FROM exam_attempts a JOIN exams e ON e.id=a.exam_id LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id WHERE a.user_id=@student AND ea.access_revoked_at IS NULL AND a.status='Submitted' AND e.grades_published=TRUE AND e.end_at <= UTC_TIMESTAMP() ORDER BY a.submitted_at DESC", connection);
         command.Parameters.AddWithValue("@student", studentId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) result.Add(new GradeRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetDateTime(3)));

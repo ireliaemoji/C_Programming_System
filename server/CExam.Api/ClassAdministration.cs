@@ -169,7 +169,7 @@ internal static class ClassAdministration
         await using var active = Command(connection, transaction, """
             SELECT e.id FROM exam_assignments ea JOIN exams e ON e.id=ea.exam_id
             LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id
-            WHERE ea.user_id=@student AND e.is_published=TRUE
+            WHERE ea.user_id=@student AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
               AND (e.start_at IS NULL OR e.start_at<=UTC_TIMESTAMP(6))
               AND (e.end_at IS NULL OR e.end_at>UTC_TIMESTAMP(6))
               AND (a.id IS NULL OR a.status<>'Submitted')

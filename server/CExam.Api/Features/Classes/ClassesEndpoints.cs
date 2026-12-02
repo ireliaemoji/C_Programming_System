@@ -16,6 +16,15 @@ internal static class ClassesEndpoints
             return Results.Ok(await store.GetTeacherClassesAsync(user.UserId(), cancellationToken));
         });
 
+        teacher.MapGet("/classes/{id:long}/members", async (long id, int? page, string? query, ClaimsPrincipal user, TeacherClassStore store, CancellationToken cancellationToken) =>
+        {
+            query = query?.Trim() ?? "";
+            if (page is < 1 || query.Length > 120)
+                return Results.BadRequest(new { message = "页码必须为正数，搜索条件最多 120 字。" });
+            var members = await store.GetMembersAsync(user.UserId(), id, page ?? 1, query, cancellationToken);
+            return members is null ? Results.NotFound() : Results.Ok(members);
+        });
+
         teacher.MapPost("/classes/{id:long}/members", async (long id, ClassMemberRequest request, ClaimsPrincipal user, TeacherClassStore store, CancellationToken cancellationToken) =>
         {
             if (request.Usernames is null || request.Usernames.Count == 0) return Results.BadRequest(new { message = "至少需要一个学生账号。" });

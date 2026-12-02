@@ -250,3 +250,7 @@
 用户确认按此分工实施。应用管理员通过本地命令开通组织，并给校方指定且已兑换学校授权的教师授予独立的名单权限。教师在本校预览并提交学生名单、分发个人激活码。未绑定记录可由授权教师补发和纠错。已绑定身份争议由校方指定负责人核对，由受信任操作员记录核对结果。学校身份按组织与学号维护，课程成员关系沿用班级码。
 
 课程加入方式参考 [Google Classroom 教师邀请](https://support.google.com/edu/classroom/answer/6020282?hl=en)。校级集中导入参考 [Canvas SIS 导入](https://developerdocs.instructure.com/services/canvas/resources/sis_imports) 和 [Microsoft School Data Sync](https://learn.microsoft.com/en-us/schooldatasync/)。
+
+### 2026-12-02 班级成员查询与误绑撤销
+
+用户确认实施教师端成员分页筛选及绑定撤销。教师按姓名、学号或行政班查询自己班级的成员。校方核对后，由具备数据库访问权限的应用管理员预检并执行撤销。原考试记录留在教师侧供核对，重新绑定使用新码。操作见[学校与班级任务书](tasks/2026-12-01-school-identity-and-class.md#查看课程班成员与撤销误绑)。

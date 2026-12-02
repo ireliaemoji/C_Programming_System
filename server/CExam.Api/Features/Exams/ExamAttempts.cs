@@ -51,7 +51,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         await using var create = new MySqlCommand("""
             INSERT INTO exam_attempts(exam_id, user_id, write_session_hash)
             SELECT e.id, ea.user_id, @session FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id AND ea.user_id=@user
-            WHERE e.id=@exam AND e.is_published=TRUE
+            WHERE e.id=@exam AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
               AND (e.start_at IS NULL OR UTC_TIMESTAMP(6) >= e.start_at) AND (e.end_at IS NULL OR UTC_TIMESTAMP(6) < e.end_at)
             ON DUPLICATE KEY UPDATE write_session_hash=IF(exam_attempts.status='InProgress', @session, exam_attempts.write_session_hash)
             """, connection);
@@ -81,7 +81,8 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
                    a.status='InProgress' AND COALESCE(a.write_session_hash=@session,FALSE)
                    AND (e.end_at IS NULL OR UTC_TIMESTAMP(6)<e.end_at)
             FROM exam_attempts a JOIN exams e ON e.id=a.exam_id
-            WHERE a.user_id=@user AND e.is_published=TRUE
+            LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id
+            WHERE a.user_id=@user AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
               AND (@attempt IS NULL OR a.id=@attempt) AND (@exam IS NULL OR a.exam_id=@exam)
             """, connection);
         read.Parameters.AddWithValue("@attempt", (object?)attemptId ?? DBNull.Value);
@@ -102,7 +103,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         var result = new List<AttemptQuestionRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0), eq.question_type, a.answer_text FROM exam_attempts t JOIN exams e ON e.id=t.exam_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
+        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0), eq.question_type, a.answer_text FROM exam_attempts t JOIN exams e ON e.id=t.exam_id LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND ea.access_revoked_at IS NULL AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
         command.Parameters.AddWithValue("@attempt", attemptId);
         command.Parameters.AddWithValue("@user", userId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -120,9 +121,10 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
             SELECT eq.correct_option, eq.points, e.start_at, e.end_at, a.selected_option, COALESCE(a.revision,0), eq.question_type, eq.definition, a.answer_text, t.write_session_hash
             FROM exam_attempts t
             JOIN exams e ON e.id=t.exam_id
+            LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id AND eq.question_id=@question
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id
-            WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress'
+            WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND ea.access_revoked_at IS NULL
             FOR UPDATE
             """, connection, transaction);
         lookup.Parameters.AddWithValue("@question", request.QuestionId);

@@ -32,6 +32,45 @@ internal sealed class TeacherClassStore(string connectionString, ExamDatabase da
         return result;
     }
 
+    public async Task<MemberPage?> GetMembersAsync(long teacherId, long classId, int page, string query, CancellationToken ct)
+    {
+        const int pageSize = 20;
+        await database.EnsureReadyAsync(ct);
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var command = new MySqlCommand("""
+            SELECT id FROM classes WHERE id=@class AND teacher_id=@teacher;
+            SELECT u.username, r.student_number, r.student_name, r.administrative_class
+            FROM classes c
+            JOIN class_members m ON m.class_id=c.id
+            JOIN app_users u ON u.id=m.user_id
+            LEFT JOIN school_students r ON r.school_id=c.school_id AND r.user_id=u.id
+            WHERE c.id=@class AND c.teacher_id=@teacher
+              AND (@query='' OR LOCATE(@query,r.student_number)>0
+                OR LOCATE(@query,r.student_name)>0 OR LOCATE(@query,r.administrative_class)>0
+                OR (c.school_id IS NULL AND LOCATE(@query,u.username)>0))
+            ORDER BY r.student_number, u.id LIMIT @limit OFFSET @offset;
+            """, connection);
+        command.Parameters.AddWithValue("@class", classId);
+        command.Parameters.AddWithValue("@teacher", teacherId);
+        command.Parameters.AddWithValue("@query", query);
+        command.Parameters.AddWithValue("@limit", pageSize + 1);
+        command.Parameters.AddWithValue("@offset", (page - 1L) * pageSize);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        await reader.NextResultAsync(ct);
+        var items = new List<MemberRow>();
+        while (await reader.ReadAsync(ct))
+            items.Add(new MemberRow(reader.GetString(0), ExamDbValues.NullableText(reader, 1),
+                ExamDbValues.NullableText(reader, 2), ExamDbValues.NullableText(reader, 3)));
+        var hasNext = items.Count > pageSize;
+        if (hasNext) items.RemoveAt(pageSize);
+        return new MemberPage(page, hasNext, items);
+    }
+
+    internal sealed record MemberRow(string Username, string? StudentNumber, string? StudentName, string? AdministrativeClass);
+    internal sealed record MemberPage(int Page, bool HasNext, IReadOnlyList<MemberRow> Items);
+
     public async Task<int> AddClassMembersAsync(long teacherId, long classId, IReadOnlyList<string> usernames, CancellationToken cancellationToken)
     {
         await database.EnsureReadyAsync(cancellationToken);

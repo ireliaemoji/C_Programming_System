@@ -189,7 +189,7 @@ internal sealed class SchoolRoster(string connectionString, ExamDatabase databas
         try
         {
             if (args is not [_, var name, ..] || name.Trim().Length is < 1 or > 120)
-                throw new ArgumentException("school-admin open <学校> | grant-roster <学校> <账号> | review <学校> <学号> <核对结果>");
+                throw new ArgumentException("school-admin open <学校> | grant-roster <学校> <账号> | review <学校> <学号> <核对结果> | revoke <学校> <学号> <误绑账号> <原因> [--apply]");
             name = name.Trim();
             await database.EnsureReadyAsync(ct);
             await using var connection = new MySqlConnection(connectionString);
@@ -224,6 +224,18 @@ internal sealed class SchoolRoster(string connectionString, ExamDatabase databas
                 if (await review.ExecuteNonQueryAsync(ct) != 1)
                     throw new ArgumentException("未找到已绑定的名单记录。");
             }
+            else if (args[0] == "revoke")
+            {
+                var apply = args.LastOrDefault() == "--apply";
+                var fields = apply ? args[..^1] : args;
+                if (fields is not [_, _, var studentNumber, var account, var cause] ||
+                    studentNumber.Trim().Length is < 1 or > 64 || account.Trim().Length is < 1 or > 64 ||
+                    cause.Trim().Length is < 1 or > 500)
+                    throw new ArgumentException("school-admin revoke <学校> <学号> <误绑账号> <原因> [--apply]");
+                await RevokeAsync(connection, name, studentNumber.Trim(), account.Trim(), cause.Trim(), apply, ct);
+                Console.WriteLine(apply ? "APPLIED" : "PREVIEW");
+                return 0;
+            }
             else throw new ArgumentException("学校管理命令或参数无效。");
             Console.WriteLine("OK");
             return 0;
@@ -233,6 +245,64 @@ internal sealed class SchoolRoster(string connectionString, ExamDatabase databas
             Console.Error.WriteLine(ex.Message);
             return 1;
         }
+    }
+
+    private static async Task RevokeAsync(MySqlConnection connection, string school, string number,
+        string account, string reason, bool apply, CancellationToken ct)
+    {
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await ClassAdministration.LockAsync(connection, tx, ct);
+        await using var accountQuery = Command(connection, tx,
+            "SELECT id FROM app_users WHERE username=@account AND role='Student' FOR UPDATE", ("@account", account));
+        if (await accountQuery.ExecuteScalarAsync(ct) is not long userId)
+            throw new ArgumentException("未找到指定的学生账号。");
+
+        await using var bound = Command(connection, tx, """
+            SELECT r.id, r.school_id, r.bound_at
+            FROM school_students r JOIN schools s ON s.id=r.school_id
+            WHERE s.name=@school AND r.student_number=@number AND r.user_id=@user AND r.bound_at IS NOT NULL
+            FOR UPDATE
+            """, ("@school", school), ("@number", number), ("@user", userId));
+        long rosterId, schoolId;
+        DateTime boundAt;
+        await using (var reader = await bound.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+                throw new ArgumentException("该学校和学号当前未绑定到指定账号。");
+            rosterId = reader.GetInt64(0);
+            schoolId = reader.GetInt64(1);
+            boundAt = reader.GetDateTime(2);
+        }
+
+        const string affectedAssignments = """
+            FROM exam_assignments a JOIN exams e ON e.id=a.exam_id
+            WHERE e.school_id=@school AND a.user_id=@user AND a.access_revoked_at IS NULL
+              AND TIMESTAMPADD(SECOND,UNIX_TIMESTAMP(e.created_at),'1970-01-01 00:00:00') + INTERVAL 1 SECOND > @bound
+            """;
+        await using var assignments = Command(connection, tx, "SELECT COUNT(*) " + affectedAssignments,
+            ("@school", schoolId), ("@user", userId), ("@bound", boundAt));
+        var affected = Convert.ToInt32(await assignments.ExecuteScalarAsync(ct));
+        Console.WriteLine($"受影响的考试分配数 {affected}");
+        if (!apply) return;
+
+        var revokeHash = SHA256.HashData(RandomNumberGenerator.GetBytes(32));
+        await using var revoke = Command(connection, tx, """
+            UPDATE exam_assignments a JOIN exams e ON e.id=a.exam_id
+            SET a.access_revoked_at=UTC_TIMESTAMP(6)
+            WHERE e.school_id=@school AND a.user_id=@user AND a.access_revoked_at IS NULL
+              AND TIMESTAMPADD(SECOND,UNIX_TIMESTAMP(e.created_at),'1970-01-01 00:00:00') + INTERVAL 1 SECOND > @bound;
+            DELETE m FROM class_members m JOIN classes c ON c.id=m.class_id
+            WHERE c.school_id=@school AND m.user_id=@user;
+            UPDATE school_students
+            SET user_id=NULL,bound_at=NULL,activation_hash=@hash,activation_expires_at=NULL
+            WHERE id=@roster;
+            INSERT INTO school_roster_history
+                (school_id,operation,affected_count,roster_id,former_user_id,operator_name,reason)
+            VALUES (@school,'revoke',@affected,@roster,@user,@operator,@reason);
+            """, ("@school", schoolId), ("@user", userId), ("@bound", boundAt), ("@hash", revokeHash),
+            ("@roster", rosterId), ("@affected", affected), ("@operator", Environment.UserName), ("@reason", reason));
+        await revoke.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     private static MySqlCommand Command(MySqlConnection connection, MySqlTransaction? tx, string sql,

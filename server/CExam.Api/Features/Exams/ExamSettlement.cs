@@ -16,11 +16,13 @@ internal sealed class ExamSettlement(string connectionString, ExamDatabase datab
         await using var update = new MySqlCommand("""
             UPDATE exam_attempts a
             JOIN exams e ON e.id=a.exam_id
+            LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id
             SET a.status='Submitted', a.submitted_at=CASE WHEN e.end_at <= UTC_TIMESTAMP(6) THEN e.end_at ELSE CURRENT_TIMESTAMP END,
                 a.total_score=(SELECT COALESCE(SUM(points),0) FROM exam_answers WHERE attempt_id=a.id)
             WHERE a.status='InProgress'
               AND (@attempt IS NULL OR a.id=@attempt) AND (@user IS NULL OR a.user_id=@user)
               AND (@exam IS NULL OR e.id=@exam)
+              AND (@dueOnly OR ea.access_revoked_at IS NULL)
               AND ((e.end_at <= UTC_TIMESTAMP(6)) OR (NOT @dueOnly AND a.write_session_hash=@session AND (e.start_at IS NULL OR e.start_at <= UTC_TIMESTAMP(6))))
             """, connection);
         update.Parameters.AddWithValue("@attempt", (object?)attemptId ?? DBNull.Value);

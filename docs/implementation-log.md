@@ -373,3 +373,7 @@ MySQL 在本机 3307 通过认证查询。原 API 缺少评测健康接口，已
 2026-12-01 继续迁移两端模块。Unity 增加账号和学校界面控制器、按页刷新的教师工作台和答卷会话。API 路由按功能注册，原 `ExamStore` 拆成题库、练习、班级、发卷、答卷、评分和评测组件。见 [当前运行图](design/client-server-modularization.md#当前框架和运行流程) 与 [A 机验证](validation/2026-12-01-A-client-server-modules.md)。
 
 2026-12-01 按用户要求将迁移 009、教师名单与两端模块化整理到 `codex/combined-exam-acceptance`。提交范围为代码、Unity 资源、交接与验收文档和名单回归脚本。B 机复验步骤已更新，见 [验收交接](tasks/2026-12-01-school-identity-and-class.md#b-机交接)。
+
+## 2026-12-02 班级成员分页与学校身份撤销
+
+基于 `943c375` 增加教师端成员查询 API，PC 和手机场景沿用班级页入口。迁移 010 和 `school-admin revoke` 支持预检、解除绑定、撤回考试访问和审计。扩展 `tools/test-class-administration.ps1` 覆盖成员权限和撤销后回归。见 [A 机验证](validation/2026-12-02-A-members-and-revocation.md)。

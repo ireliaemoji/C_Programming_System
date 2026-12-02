@@ -110,7 +110,11 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         }
         v.refreshTeacher.onClick.AddListener(() => RefreshTeacherPage(currentPage));
         v.createClass.onClick.AddListener(() => StartCoroutine(CreateClass(v.className.text)));
-        v.addMembers.onClick.AddListener(() => StartCoroutine(AddMembers(v.members.text)));
+        v.addMembers.onClick.AddListener(() =>
+        {
+            if (browsingClassMembers) SearchClassMembers();
+            else StartCoroutine(AddMembers(v.members.text));
+        });
         BindSchoolRoster(v);
         v.importQuestions.onClick.AddListener(() => StartCoroutine(ImportQuestions(v.importPath.text)));
         BindPublishPreview(v);
@@ -150,6 +154,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private void ShowPage(UiPage page)
     {
+        if (browsingClassMembers) ExitClassMembers();
         schoolAccess?.Exit();
         currentPage = page;
         pageVersion++;

@@ -2,9 +2,14 @@ using System;
 using System.Collections;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.UI;
 
 public sealed partial class ExamClientDemo
 {
+    private bool browsingClassMembers;
+    private string memberQuery, memberAddInput, memberAddPlaceholder, memberAddLabel;
+    private int memberPage, memberRequest, memberAddLimit;
+
     private void OpenTeacherPage(UiPage page)
     {
         ShowPage(page);
@@ -19,6 +24,11 @@ public sealed partial class ExamClientDemo
     private void RefreshTeacherPage(UiPage page)
     {
         if (role != "Teacher" || sessionEnding) return;
+        if (page == UiPage.Classes && browsingClassMembers)
+        {
+            LoadClassMembers(memberPage);
+            return;
+        }
         var overview = page == UiPage.TeacherHome;
         if (overview || page == UiPage.Classes)
             StartCoroutine(LoadTeacherCollection("/api/teacher/classes", response =>
@@ -66,10 +76,14 @@ public sealed partial class ExamClientDemo
 
     private void RenderTeacherClasses()
     {
+        if (browsingClassMembers) return;
         var view = uiRoot.View;
         view.classList.Clear();
         var selected = teacherWorkspace.Classes.FirstOrDefault(item => item.id == selectedClassId);
         view.selectedClass.text = selected == null ? "请选择下方班级" : "当前班级：" + selected.name;
+        if (selected != null)
+            view.classList.Add(selected.name, $"成员：{selected.memberCount}", "查看成员",
+                () => QueueUi(() => OpenClassMembers(selected)));
         foreach (var item in teacherWorkspace.Classes)
         {
             var id = item.id;
@@ -82,6 +96,97 @@ public sealed partial class ExamClientDemo
                 QueueUi(() => { if (currentPage == UiPage.Classes) RenderTeacherClasses(); });
             });
         }
+    }
+
+    private void OpenClassMembers(ClassDto selected)
+    {
+        if (currentPage != UiPage.Classes || selected.id != selectedClassId || browsingClassMembers) return;
+        browsingClassMembers = true;
+        var view = uiRoot.View;
+        var placeholder = (Text)view.members.placeholder;
+        var label = view.addMembers.GetComponentInChildren<Text>();
+        memberAddInput = view.members.text;
+        memberAddPlaceholder = placeholder.text;
+        memberAddLabel = label.text;
+        memberAddLimit = view.members.characterLimit;
+        view.members.SetTextWithoutNotify("");
+        view.members.characterLimit = 120;
+        placeholder.text = "姓名、学号或行政班";
+        label.text = "搜索成员";
+        view.selectedClass.text = selected.name + " · 班级成员";
+        memberQuery = "";
+        LoadClassMembers(1);
+    }
+
+    private void ExitClassMembers()
+    {
+        if (!browsingClassMembers) return;
+        browsingClassMembers = false;
+        var view = uiRoot.View;
+        view.members.characterLimit = memberAddLimit;
+        view.members.SetTextWithoutNotify(memberAddInput);
+        ((Text)view.members.placeholder).text = memberAddPlaceholder;
+        view.addMembers.GetComponentInChildren<Text>().text = memberAddLabel;
+        RenderTeacherClasses();
+    }
+
+    private void SearchClassMembers()
+    {
+        memberQuery = uiRoot.View.members.text.Trim();
+        LoadClassMembers(1);
+    }
+
+    private void LoadClassMembers(int page)
+    {
+        if (!browsingClassMembers) return;
+        var version = pageVersion;
+        var request = ++memberRequest;
+        var classId = selectedClassId;
+        memberPage = page;
+        RenderMemberNavigation($"第 {page} 页 · 加载中");
+        StartCoroutine(Send($"/api/teacher/classes/{classId}/members?page={page}&query={Uri.EscapeDataString(memberQuery)}",
+            null, "GET", token, response =>
+            {
+                if (!browsingClassMembers || version != pageVersion || request != memberRequest) return;
+                var result = JsonUtility.FromJson<ClassMemberPage>(response);
+                var rows = result.items ?? Array.Empty<ClassMemberRow>();
+                RenderMemberNavigation($"第 {result.page} 页 · {rows.Length} 人");
+                var list = uiRoot.View.classList;
+                if (page > 1) list.Add("翻页", $"第 {page - 1} 页", "上一页",
+                    () => QueueUi(() => LoadClassMembers(page - 1)));
+                if (result.hasNext) list.Add("翻页", $"第 {page + 1} 页", "下一页",
+                    () => QueueUi(() => LoadClassMembers(page + 1)));
+                foreach (var row in rows)
+                {
+                    var detail = string.IsNullOrEmpty(row.studentNumber) ? "账号 " + row.username
+                        : $"学号 {row.studentNumber} · 行政班 {row.administrativeClass}";
+                    list.AddExpanded(string.IsNullOrEmpty(row.studentName) ? row.username : row.studentName, detail, null, null);
+                }
+                if (rows.Length == 0) list.Add("没有符合条件的成员", "", null, null);
+            }, _ =>
+            {
+                if (browsingClassMembers && version == pageVersion && request == memberRequest)
+                    RenderMemberNavigation("加载失败，请重新搜索或刷新");
+            }, showError: false));
+    }
+
+    private void RenderMemberNavigation(string detail)
+    {
+        var list = uiRoot.View.classList;
+        list.Clear();
+        list.Add("班级成员", detail, "返回班级", () => QueueUi(ExitClassMembers));
+    }
+
+    [Serializable] private sealed class ClassMemberPage
+    {
+        public int page;
+        public bool hasNext;
+        public ClassMemberRow[] items;
+    }
+
+    [Serializable] private sealed class ClassMemberRow
+    {
+        public string username, studentNumber, studentName, administrativeClass;
     }
 
     private void RenderTeacherQuestions()

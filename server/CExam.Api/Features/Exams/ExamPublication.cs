@@ -27,7 +27,12 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         try
         {
             await ClassAdministration.LockAsync(connection, transaction, cancellationToken);
-            await using var create = new MySqlCommand("INSERT INTO exams(title, created_by, is_published, start_at, end_at) VALUES (@title, @teacher, TRUE, @start, @end); SELECT LAST_INSERT_ID();", connection, transaction);
+            await using var create = new MySqlCommand("""
+                INSERT INTO exams(title, created_by, is_published, start_at, end_at, school_id)
+                VALUES (@title, @teacher, TRUE, @start, @end,
+                    (SELECT school_id FROM teacher_school_grants WHERE user_id=@teacher AND redeemed_at IS NOT NULL));
+                SELECT LAST_INSERT_ID();
+                """, connection, transaction);
             create.Parameters.AddWithValue("@title", request.Title.Trim());
             create.Parameters.AddWithValue("@teacher", teacherId);
             create.Parameters.AddWithValue("@start", (object?)startAt ?? DBNull.Value);
@@ -68,9 +73,17 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             if (studentIds.Count == 0) throw new ArgumentException("考试必须指定至少一个学生或班级，避免题目意外公开。");
             foreach (var studentId in studentIds)
             {
-                await using var assign = new MySqlCommand("INSERT INTO exam_assignments(exam_id,user_id)                     SELECT @exam,u.id FROM app_users u                     LEFT JOIN teacher_school_grants g ON g.user_id=@teacher AND g.redeemed_at IS NOT NULL                     WHERE u.id=@student AND u.role='Student' AND                         (g.user_id IS NULL OR EXISTS (                             SELECT 1 FROM class_members cm                             JOIN classes c ON c.id=cm.class_id                             JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id                             WHERE cm.user_id=u.id AND c.teacher_id=@teacher AND c.school_id=g.school_id AND c.is_open=TRUE                         ))", connection, transaction);
+                await using var assign = new MySqlCommand("""
+                    INSERT INTO exam_assignments(exam_id,user_id)
+                    SELECT e.id,u.id FROM exams e JOIN app_users u ON u.id=@student AND u.role='Student'
+                    WHERE e.id=@exam AND (e.school_id IS NULL OR EXISTS (
+                        SELECT 1 FROM class_members cm
+                        JOIN classes c ON c.id=cm.class_id
+                        JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id
+                        WHERE cm.user_id=u.id AND c.teacher_id=e.created_by AND c.school_id=e.school_id AND c.is_open=TRUE
+                    ))
+                    """, connection, transaction);
                 assign.Parameters.AddWithValue("@exam", examId); assign.Parameters.AddWithValue("@student", studentId);
-                assign.Parameters.AddWithValue("@teacher", teacherId);
                 if (await assign.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或不在当前教师授权范围内的学生。");
             }
             await transaction.CommitAsync(cancellationToken);
@@ -85,7 +98,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         var result = new List<ExamSummary>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(eq.question_id), e.start_at, e.end_at, MAX(a.status), UTC_TIMESTAMP(6), MAX(a.id) FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id WHERE e.is_published=TRUE AND ea.user_id=@student GROUP BY e.id, e.title, e.start_at, e.end_at ORDER BY e.id DESC", connection);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(eq.question_id), e.start_at, e.end_at, MAX(a.status), UTC_TIMESTAMP(6), MAX(a.id) FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id WHERE e.is_published=TRUE AND ea.user_id=@student AND ea.access_revoked_at IS NULL GROUP BY e.id, e.title, e.start_at, e.end_at ORDER BY e.id DESC", connection);
         command.Parameters.AddWithValue("@student", studentId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) result.Add(new ExamSummary(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5), AsUtc(reader.GetDateTime(6)), reader.IsDBNull(7) ? null : reader.GetInt64(7)));
