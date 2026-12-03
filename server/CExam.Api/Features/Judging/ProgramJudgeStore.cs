@@ -10,6 +10,7 @@ internal sealed class ProgramJudgeStore(string connectionString, ExamDatabase da
         using var candidate = new MySqlCommand("""
             SELECT a.attempt_id, a.question_id, a.answer_text, eq.points, eq.definition
             FROM exam_attempts t
+            JOIN exams e ON e.id=t.exam_id AND e.voided_at IS NULL
             JOIN exam_answers a ON a.attempt_id=t.id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id AND eq.question_id=a.question_id
             WHERE t.status='Submitted' AND a.judge_status='Pending'
@@ -40,7 +41,7 @@ internal sealed class ProgramJudgeStore(string connectionString, ExamDatabase da
         await using var transaction = await connection.BeginTransactionAsync(ct);
         using var lockExam = new MySqlCommand("""
             SELECT e.id FROM exam_attempts t JOIN exams e ON e.id=t.exam_id
-            WHERE t.id=@attempt AND t.status='Submitted' FOR UPDATE
+            WHERE t.id=@attempt AND t.status='Submitted' AND e.voided_at IS NULL FOR UPDATE
             """, connection, transaction);
         lockExam.Parameters.AddWithValue("@attempt", job.AttemptId);
         if (await lockExam.ExecuteScalarAsync(ct) is null) return;

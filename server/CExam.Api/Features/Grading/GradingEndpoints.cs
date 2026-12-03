@@ -10,7 +10,13 @@ internal static class GradingEndpoints
             if (request.IsInvalid is not bool isInvalid || string.IsNullOrEmpty(reason) || reason.Length > ExamQuestionTypes.MaxFeedbackCharacters)
                 return Results.BadRequest(new { message = "请选择判定状态并填写 1–1000 字的原因。" });
 
-            var changed = await store.SetAttemptValidityAsync(user.UserId(), examId, attemptId, isInvalid, reason, ct);
+            var category = request.PublicCategory?.Trim();
+            var note = request.PublicNote?.Trim();
+            if (category?.Length > 40 || note?.Length > 500)
+                return Results.BadRequest(new { message = "学生可见分类最多 40 字，说明最多 500 字。" });
+            var changed = await store.SetAttemptValidityAsync(user.UserId(), examId, attemptId, isInvalid, reason,
+                isInvalid ? (string.IsNullOrWhiteSpace(category) ? "答卷复核" : category) : null,
+                isInvalid ? (string.IsNullOrWhiteSpace(note) ? "如需复核，请联系课程教师。" : note) : null, ct);
             return changed is null ? Results.NotFound() : changed.Value ? Results.Ok(new { isInvalid })
                 : Results.Conflict(new { message = "仅可在考试结束且成绩开放前调整仍有考试访问权的已交答卷。" });
         });

@@ -216,6 +216,7 @@ public sealed partial class ExamClientDemo
         timelineRequest++;
         var view = uiRoot.View;
         view.teacherExamList.Clear();
+        view.teacherExamList.Add("作废与成绩更正", "", "查看复核申请", () => StartCoroutine(LoadResultReviews()));
         foreach (var exam in teacherWorkspace.Exams)
             view.teacherExamList.Add(exam.title, $"#{exam.id}　{exam.questionCount} 题　分配 {exam.assignmentCount} 人",
                 "查看答卷", () => StartCoroutine(LoadTeacherAttempts(exam)));

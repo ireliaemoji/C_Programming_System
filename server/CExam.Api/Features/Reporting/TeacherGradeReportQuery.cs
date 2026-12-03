@@ -4,7 +4,8 @@ using MySqlConnector;
 
 public sealed record TeacherGradeRow(string StudentUsername, string Status, int? Score, DateTime? SubmittedAt);
 public sealed record TeacherGradeReport(int AssignedCount, int SubmittedCount, int PendingCount, int PublishedCount,
-    decimal? AverageScore, IReadOnlyList<TeacherGradeRow> Rows, int OriginalAssignedCount, int InvalidCount, int RevokedCount)
+    decimal? AverageScore, IReadOnlyList<TeacherGradeRow> Rows, int OriginalAssignedCount, int InvalidCount, int RevokedCount,
+    bool IsVoided, decimal? AttendanceRate, bool AttendanceFinal, int ValidSubmittedCount)
 {
     public string ToCsv()
     {
@@ -33,9 +34,10 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new MySqlCommand($"""
-            SELECT e.grades_published, COALESCE(e.end_at<=UTC_TIMESTAMP(),FALSE), u.username, t.status, t.total_score,
+            SELECT e.grades_published, COALESCE(e.end_at<=UTC_TIMESTAMP(),FALSE), u.username, t.status, COALESCE(t.published_score_override,t.total_score),
                    t.submitted_at, EXISTS ({AttemptScore.PendingGrading}), s.access_revoked_at IS NOT NULL,
-                   t.invalid_reason IS NOT NULL
+                   t.invalid_reason IS NOT NULL, e.voided_at IS NOT NULL,e.attendance_assigned,e.attendance_submitted,
+                   t.published_score_override IS NOT NULL
             FROM exams e LEFT JOIN exam_assignments s ON s.exam_id=e.id
             LEFT JOIN app_users u ON u.id=s.user_id
             LEFT JOIN exam_attempts t ON t.exam_id=e.id AND t.user_id=s.user_id
@@ -47,6 +49,9 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
 
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
+        var voided = reader.GetBoolean(9);
+        int? finalAssigned = reader.IsDBNull(10) ? null : reader.GetInt32(10);
+        int? finalSubmitted = reader.IsDBNull(11) ? null : reader.GetInt32(11);
         var rows = new List<TeacherGradeRow>();
         var submitted = 0;
         var pending = 0;
@@ -62,10 +67,10 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
             if (accessRevoked) revoked++;
             if (isInvalid) invalid++;
             if (isSubmitted) submitted++;
-            var ungraded = isSubmitted && !isInvalid && (reader.IsDBNull(4) || reader.GetBoolean(6));
+            var ungraded = isSubmitted && !isInvalid && (reader.IsDBNull(4) || (reader.GetBoolean(6) && !reader.GetBoolean(12)));
             if (ungraded) pending++;
-            int? score = isSubmitted && !isInvalid && !ungraded && reader.GetBoolean(0) ? reader.GetInt32(4) : null;
-            var label = (accessRevoked, isInvalid, status) switch
+            int? score = !voided && isSubmitted && !isInvalid && !ungraded && reader.GetBoolean(0) ? reader.GetInt32(4) : null;
+            var label = voided ? "考试已作废" : (accessRevoked, isInvalid, status) switch
             {
                 (true, _, _) => "访问已撤销",
                 (_, true, _) => "答卷无效",
@@ -82,6 +87,10 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
 
         var grades = rows.Where(row => row.Score.HasValue).Select(row => (decimal)row.Score!.Value).ToArray();
         decimal? average = grades.Length == 0 ? null : Math.Round(grades.Average(), 2, MidpointRounding.AwayFromZero);
-        return new TeacherGradeReport(rows.Count - revoked, submitted, pending, grades.Length, average, rows, rows.Count, invalid, revoked);
+        var assigned = finalAssigned ?? rows.Count - revoked;
+        var counted = finalSubmitted ?? submitted;
+        decimal? rate = voided || assigned == 0 ? null : Math.Round(counted * 100m / assigned, 2);
+        return new TeacherGradeReport(assigned, counted, voided ? 0 : pending, grades.Length, average, rows, rows.Count, invalid, revoked,
+            voided, rate, finalAssigned.HasValue, voided ? 0 : submitted - invalid);
     }
 }

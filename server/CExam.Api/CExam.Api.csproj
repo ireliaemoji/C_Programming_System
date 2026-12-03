@@ -20,6 +20,7 @@
     <EmbeddedResource Include="Database/012_exam_events.sql" />
     <EmbeddedResource Include="Database/013_invalid_attempts.sql" />
     <EmbeddedResource Include="Database/014_practice_history.sql" />
+    <EmbeddedResource Include="Database/015_exam_governance.sql" />
   </ItemGroup>
 
 </Project>

@@ -9,7 +9,8 @@ var issueStudentActivation = args.FirstOrDefault() == "issue-student-activation"
 var issueTeacherInvite = args.FirstOrDefault() == "issue-teacher-invite";
 var administerClasses = args.FirstOrDefault() == "class-admin";
 var administerSchools = args.FirstOrDefault() == "school-admin";
-var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses || administerSchools ? [] : args);
+var administerOperations = args.FirstOrDefault() == "operations-admin";
+var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses || administerSchools || administerOperations ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
@@ -32,6 +33,7 @@ builder.Services.AddSingleton(services => new TeacherClassStore(connectionString
 builder.Services.AddSingleton(services => new ExamPublication(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamTemplates(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamEvents(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new ExamGovernance(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamAttempts(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamSettlement(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new GradeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
@@ -52,6 +54,7 @@ builder.Services.AddRateLimiter(options =>
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
 });
 builder.Services.AddHostedService<ExamDeadlineWorker>();
+builder.Services.AddHostedService<ExamEventRetention>();
 builder.Services.AddSingleton<DockerProgramJudge>();
 builder.Services.AddHostedService<ProgramJudgeWorker>();
 builder.Services.AddSingleton<QuestionImportService>();
@@ -62,6 +65,11 @@ builder.Services.AddSingleton(services => new SchoolRoster(connectionString, ser
 builder.Services.AddSingleton(services => new SchoolClassMembership(connectionString, services.GetRequiredService<ExamDatabase>()));
 
 await using var app = builder.Build();
+if (administerOperations)
+{
+    Environment.ExitCode = await OperationsAdmin.RunAsync(app.Services.GetRequiredService<ExamGovernance>(), args[1..]);
+    return;
+}
 if (administerSchools)
 {
     Environment.ExitCode = await app.Services.GetRequiredService<SchoolRoster>().AdminAsync(args[1..], CancellationToken.None);
@@ -172,6 +180,7 @@ QuestionsEndpoints.Map(teacher);
 
 ExamsEndpoints.Map(teacher, api);
 ExamEvents.Map(teacher, api);
+ExamGovernance.Map(teacher, api);
 
 teacher.MapTeacherGradeReports();
 

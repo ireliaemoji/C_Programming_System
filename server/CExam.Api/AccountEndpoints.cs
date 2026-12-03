@@ -72,6 +72,12 @@ public static class AccountEndpoints
         });
 
         var authenticated = auth.MapGroup("").RequireAuthorization();
+        authenticated.MapGet("/deletion-request", async (ClaimsPrincipal user, AccountStore accounts, CancellationToken ct) =>
+            Results.Ok(new { status = await accounts.GetDeletionStatusAsync(user.UserId(), ct) }));
+        authenticated.MapPost("/deletion-request", async (DeletionRequest request, ClaimsPrincipal user, AccountStore accounts, CancellationToken ct) =>
+            request.Password is { Length: > 0 and <= 1024 } && await accounts.RequestDeletionAsync(user.UserId(), request.Password, ct)
+                ? Results.Accepted() : Results.BadRequest(new { message = "请重新输入当前密码。" }))
+            .RequireRateLimiting("account");
         authenticated.MapGet("/session", (ClaimsPrincipal user) =>
             Results.Ok(new { username = user.Identity!.Name, role = user.FindFirstValue(ClaimTypes.Role) }));
         authenticated.MapPost("/logout", async (HttpRequest request, AccountStore accounts, CancellationToken ct) =>
@@ -98,6 +104,7 @@ public static class AccountEndpoints
 
     private sealed record RegisterRequest(string Username, string Password, string? Email);
     private sealed record LoginRequest(string Username, string Password);
+    private sealed record DeletionRequest(string Password);
     private sealed record EmailCodeRequest(string Email, string Purpose);
     private sealed record VerifyEmailRequest(string Email, string Code);
     private sealed record ResetPasswordRequest(string Email, string Code, string NewPassword);

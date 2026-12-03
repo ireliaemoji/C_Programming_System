@@ -13,11 +13,12 @@ public sealed record ExamCreateRequest(string Title, IReadOnlyList<long>? Questi
 public sealed record ClassCreateRequest(string Name);
 public sealed record ClassMemberRequest(IReadOnlyList<string> Usernames);
 public sealed record ClassRecord(long Id, string Name, string JoinCode, bool IsOpen, int MemberCount, string? School);
-public sealed record GradeRecord(long AttemptId, string ExamTitle, int? TotalScore, DateTime SubmittedAt, bool IsInvalid);
-public sealed record ExamSummary(long Id, string Title, int QuestionCount, DateTime? StartAt, DateTime? EndAt, string? AttemptStatus, DateTime ServerNow, long? AttemptId);
-public sealed record TeacherExamRecord(long Id, string Title, int QuestionCount, int AssignmentCount, DateTime? StartAt, DateTime? EndAt, bool GradesPublished, bool HasEnded);
+public sealed record GradeRecord(long AttemptId, string ExamTitle, int? TotalScore, DateTime SubmittedAt, bool IsInvalid,
+    string? InvalidCategory, string? InvalidPublicNote, DateTime? CorrectedAt);
+public sealed record ExamSummary(long Id, string Title, int QuestionCount, DateTime? StartAt, DateTime? EndAt, string? AttemptStatus, DateTime ServerNow, long? AttemptId, string? VoidPublicNote);
+public sealed record TeacherExamRecord(long Id, string Title, int QuestionCount, int AssignmentCount, DateTime? StartAt, DateTime? EndAt, bool GradesPublished, bool HasEnded, bool IsVoided);
 public sealed record TeacherAttemptRecord(long Id, long ExamId, string StudentUsername, string Status, int? TotalScore, DateTime? SubmittedAt, int AnsweredCount, int QuestionCount, bool GradingPending, string? InvalidReason, bool AccessRevoked);
-public sealed record AttemptValidityRequest(bool? IsInvalid, string? Reason);
+public sealed record AttemptValidityRequest(bool? IsInvalid, string? Reason, string? PublicCategory, string? PublicNote);
 public sealed record ReviewAnswerRecord(long QuestionId, int QuestionNumber, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int SelectedOption, int CorrectOption, int Points, int MaxPoints, bool ManuallyGraded, string QuestionType, string? AnswerText, int? AutomaticPoints, string? Feedback, string? JudgeStatus, IReadOnlyList<ProgramCaseResult>? TestResults, IReadOnlyList<string>? AcceptedAnswers, string? ScoringMode, bool GradingPending, bool CanGrade);
 public sealed record GradeAnswerRequest(int? Points, string? Feedback = null);
 public sealed record GradeAnswerResult(int TotalScore);

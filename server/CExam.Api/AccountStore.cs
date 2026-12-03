@@ -44,7 +44,7 @@ public sealed class AccountStore(
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         using var lookup = new MySqlCommand("""
-            SELECT id, username, password_hash, role FROM app_users WHERE username=@username FOR UPDATE
+            SELECT id, username, password_hash, role FROM app_users WHERE username=@username AND disabled_at IS NULL FOR UPDATE
             """, connection, transaction);
         lookup.Parameters.AddWithValue("@username", username);
         UserRecord user;
@@ -81,7 +81,7 @@ public sealed class AccountStore(
         using var command = new MySqlCommand("""
             SELECT u.id,u.username,u.role
             FROM account_sessions s JOIN app_users u ON u.id=s.user_id
-            WHERE s.token_hash=@hash AND s.expires_at>UTC_TIMESTAMP(6)
+            WHERE s.token_hash=@hash AND s.expires_at>UTC_TIMESTAMP(6) AND u.disabled_at IS NULL
             """, connection);
         command.Parameters.AddWithValue("@hash", HashToken(token));
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -94,6 +94,36 @@ public sealed class AccountStore(
         using var command = new MySqlCommand("DELETE FROM account_sessions WHERE token_hash=@hash", connection);
         command.Parameters.AddWithValue("@hash", HashToken(token));
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    internal async Task<bool> RequestDeletionAsync(long userId, string password, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        using var lookup = new MySqlCommand("SELECT username,password_hash,role FROM app_users WHERE id=@user AND disabled_at IS NULL FOR UPDATE", connection, tx);
+        lookup.Parameters.AddWithValue("@user", userId);
+        await using var reader = await lookup.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return false;
+        var user = new UserRecord(userId, reader.GetString(0), reader.GetString(1), reader.GetString(2));
+        await reader.DisposeAsync();
+        if (passwords.VerifyHashedPassword(user, user.PasswordHash, password) == PasswordVerificationResult.Failed) return false;
+        using var queue = new MySqlCommand("""
+            INSERT INTO account_deletion_requests(user_id,requested_at)
+            SELECT @user,UTC_TIMESTAMP(6) WHERE NOT EXISTS
+            (SELECT 1 FROM account_deletion_requests WHERE user_id=@user AND status IN ('Pending','Reviewing'))
+            """, connection, tx);
+        queue.Parameters.AddWithValue("@user", userId);
+        await queue.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    internal async Task<string?> GetDeletionStatusAsync(long userId, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        using var command = new MySqlCommand("SELECT status FROM account_deletion_requests WHERE user_id=@user ORDER BY id DESC LIMIT 1", connection);
+        command.Parameters.AddWithValue("@user", userId);
+        return (string?)await command.ExecuteScalarAsync(ct);
     }
 
     public async Task<string?> IssueCodeAsync(string email, string purpose, CancellationToken ct)

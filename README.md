@@ -14,6 +14,8 @@
 
 验收分支交付程序题三种评分模式、无效答卷及报表、游客练习与公开题包、单选题解析、账号练习历史同步和 Resend 适配。新版 API 初始化应用迁移 013、014。A 机已完成 API 回归和部分客户端验证，B 机按 [统一验收任务](docs/tasks/2026-11-30-B-combined-exam-acceptance.md#2026-12-03-交接)复验。
 
+验收分支的迁移 015 增加考试作废和成绩更正复核、日志保留、参考率、公开无效说明及账号停用和删除申请。见 [考试治理与账号停用](docs/tasks/2026-12-03-exam-governance.md)。
+
 第一阶段环境收尾已实施：A/B 使用固定的 MySQL 8.4.9 Docker 镜像、回环端口和各自 `.env` 私密配置；`tools/check-environment.ps1` 默认只读检查，`tools/start-local.ps1` 负责启动项目数据库和本机 API。A/B 的 Docker、API、持久化和 Unity 健康请求均已验证；B 机已验收独立空卷、环境检查、业务权限及 Unity 与真实 API 的考试收尾，见 [合并前验收](docs/validation/2026-11-28-B-merge-acceptance.md)。
 
 本项目是系统级仓库；本机路径和唯一工作区规则见 [唯一开发工作区](docs/development-workspace.md)。客户端与服务端在仓库根目录下同级，旧的 `C:\UnityProject\C_Client` 已删除。

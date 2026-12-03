@@ -12,6 +12,8 @@ internal sealed class AccountPresenter
     private readonly Action<string> setStatus;
     private readonly Action<AuthDto> authenticated;
     private bool resetPassword, emailCodeRequested;
+    private Action deletionBack;
+    private Action<string> deletionSubmit;
     internal bool Busy { get; private set; }
 
     internal AccountPresenter(UiRoot root, SendRequest send, Action<IEnumerator> run, Action<string> setStatus, Action<AuthDto> authenticated)
@@ -24,9 +26,22 @@ internal sealed class AccountPresenter
         view.login.onClick.AddListener(() => run(Login()));
         view.register.onClick.AddListener(() => ShowAccountForm(reset: false));
         view.forgotPassword.onClick.AddListener(() => ShowAccountForm(reset: true));
-        view.accountBack.onClick.AddListener(() => ShowAccountForm(reset: false, visible: false));
+        view.accountBack.onClick.AddListener(() =>
+        {
+            if (deletionBack == null) ShowAccountForm(reset: false, visible: false);
+            else
+            {
+                var back = deletionBack;
+                ShowAccountForm(reset: false, visible: false);
+                back();
+            }
+        });
         view.accountSendCode.onClick.AddListener(() => run(RequestEmailCode(view)));
-        view.accountConfirm.onClick.AddListener(() => run(ConfirmEmailCode(view)));
+        view.accountConfirm.onClick.AddListener(() =>
+        {
+            if (deletionSubmit == null) run(ConfirmEmailCode(view));
+            else deletionSubmit(view.accountPassword.text);
+        });
     }
 
     internal void Reset()
@@ -62,6 +77,8 @@ internal sealed class AccountPresenter
     internal void ShowAccountForm(bool reset, bool visible = true, bool verification = false)
     {
         if (Busy) return;
+        deletionBack = null;
+        deletionSubmit = null;
         resetPassword = reset;
         emailCodeRequested = verification;
         foreach (var view in views)
@@ -72,9 +89,28 @@ internal sealed class AccountPresenter
             view.accountEmail.SetTextWithoutNotify("");
             view.accountPassword.SetTextWithoutNotify("");
             view.accountCode.SetTextWithoutNotify("");
+            view.accountEmail.transform.parent.gameObject.SetActive(true);
+            view.accountCode.transform.parent.gameObject.SetActive(true);
+            view.accountSendCode.gameObject.SetActive(true);
         }
         UpdateAccountForm();
         setStatus(!visible ? "请输入账号和密码。" : reset ? "填写已验证的邮箱。" : "填写账号、密码和邮箱。");
+    }
+
+    internal void ShowDeletionForm(string title, bool pending, Action back, Action<string> submit)
+    {
+        ShowAccountForm(false);
+        deletionBack = back;
+        deletionSubmit = submit;
+        view.accountTitle.text = title;
+        view.accountUsername.transform.parent.gameObject.SetActive(false);
+        view.accountEmail.transform.parent.gameObject.SetActive(false);
+        view.accountCode.transform.parent.gameObject.SetActive(false);
+        view.accountPassword.transform.parent.gameObject.SetActive(!pending);
+        view.accountSendCode.gameObject.SetActive(false);
+        view.accountConfirm.interactable = !pending;
+        view.accountConfirmLabel.text = "提交删除申请";
+        setStatus(pending ? "处理进度见当前页面。" : "请输入当前密码。提交后由管理员核对数据保留范围。");
     }
 
     private void UpdateAccountForm()

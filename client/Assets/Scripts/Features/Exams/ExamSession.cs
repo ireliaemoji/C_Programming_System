@@ -78,4 +78,4 @@ internal sealed class ExamSession
 
 [Serializable] internal sealed class AttemptDto { public long id; public long examId; public string status; public int totalScore; public string endAt; public string serverNow; public bool canWrite; }
 [Serializable] internal sealed class AttemptQuestionDto { public long id; public string stem; public string optionA; public string optionB; public string optionC; public string optionD, questionType; public int selectedOption; public long revision; public string answerText; }
-[Serializable] internal sealed class ExamDto { public long id; public string title; public int questionCount; public string startAt; public string endAt; public string attemptStatus; public string serverNow; public long attemptId; }
+[Serializable] internal sealed class ExamDto { public long id; public string title; public int questionCount; public string startAt; public string endAt; public string attemptStatus; public string serverNow; public long attemptId; public string voidPublicNote; }

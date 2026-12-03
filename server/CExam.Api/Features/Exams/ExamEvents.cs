@@ -49,7 +49,7 @@ internal sealed class ExamEvents(string connectionString, ExamDatabase database)
                    CASE WHEN a.submitted_at IS NOT NULL AND e.end_at IS NOT NULL THEN LEAST(a.submitted_at,e.end_at)
                         ELSE COALESCE(a.submitted_at,e.end_at) END
             FROM exam_attempts a
-            JOIN exams e ON e.id=a.exam_id AND e.is_published=TRUE
+            JOIN exams e ON e.id=a.exam_id AND e.is_published=TRUE AND e.voided_at IS NULL
             JOIN exam_assignments ea ON ea.exam_id=e.id AND ea.user_id=a.user_id AND ea.access_revoked_at IS NULL
             WHERE a.id=@attempt AND a.user_id=@student FOR UPDATE
             """, connection, tx);

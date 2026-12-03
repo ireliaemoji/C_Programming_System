@@ -9,7 +9,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         await connection.OpenAsync(cancellationToken);
         await using var command = new MySqlCommand("""
             UPDATE exams SET end_at=UTC_TIMESTAMP()
-            WHERE id=@exam AND created_by=@teacher AND end_at IS NULL
+            WHERE id=@exam AND created_by=@teacher AND end_at IS NULL AND voided_at IS NULL
               AND (start_at IS NULL OR start_at <= UTC_TIMESTAMP())
             """, connection);
         command.Parameters.AddWithValue("@exam", examId);
@@ -26,7 +26,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = new MySqlCommand($"""
-            SELECT t.id, t.exam_id, u.username, t.status, t.total_score, t.submitted_at, COUNT(DISTINCT CASE WHEN ans.selected_option>0 OR ans.answer_text IS NOT NULL THEN ans.question_id END), COUNT(DISTINCT eq.question_id),
+            SELECT t.id, t.exam_id, u.username, t.status, COALESCE(t.published_score_override,t.total_score), t.submitted_at, COUNT(DISTINCT CASE WHEN ans.selected_option>0 OR ans.answer_text IS NOT NULL THEN ans.question_id END), COUNT(DISTINCT eq.question_id),
             t.status='Submitted' AND t.invalid_reason IS NULL AND ea.access_revoked_at IS NULL
                 AND (t.total_score IS NULL OR EXISTS ({AttemptScore.PendingGrading})),
             t.invalid_reason, ea.access_revoked_at IS NOT NULL
@@ -35,7 +35,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
             LEFT JOIN exam_answers ans ON ans.attempt_id=t.id AND ans.question_id=eq.question_id
             LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
             WHERE e.id=@exam AND e.created_by=@teacher
-            GROUP BY t.id, t.exam_id, u.username, t.status, t.total_score, t.submitted_at, t.invalid_reason, ea.access_revoked_at
+            GROUP BY t.id, t.exam_id, u.username, t.status, t.total_score, t.published_score_override, t.submitted_at, t.invalid_reason, ea.access_revoked_at
             ORDER BY t.submitted_at IS NULL, t.submitted_at DESC, t.id DESC
             """, connection);
         command.Parameters.AddWithValue("@exam", examId);
@@ -59,7 +59,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         await using var create = new MySqlCommand("""
             INSERT INTO exam_attempts(exam_id, user_id, write_session_hash)
             SELECT e.id, ea.user_id, @session FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id AND ea.user_id=@user
-            WHERE e.id=@exam AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
+            WHERE e.id=@exam AND e.is_published=TRUE AND e.voided_at IS NULL AND ea.access_revoked_at IS NULL
               AND (e.start_at IS NULL OR UTC_TIMESTAMP(6) >= e.start_at) AND (e.end_at IS NULL OR UTC_TIMESTAMP(6) < e.end_at)
             ON DUPLICATE KEY UPDATE write_session_hash=IF(exam_attempts.status='InProgress', @session, exam_attempts.write_session_hash)
             """, connection);
@@ -85,12 +85,15 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         CancellationToken cancellationToken, long? attemptId = null, long? examId = null)
     {
         await using var read = new MySqlCommand("""
-            SELECT a.id, a.exam_id, a.status, IF(e.grades_published AND a.invalid_reason IS NULL, a.total_score, NULL), e.end_at, UTC_TIMESTAMP(6),
-                   a.status='InProgress' AND COALESCE(a.write_session_hash=@session,FALSE)
+            SELECT a.id, a.exam_id, IF(e.voided_at IS NULL,a.status,'Voided'),
+                   IF(e.voided_at IS NULL AND e.grades_published AND a.invalid_reason IS NULL, COALESCE(a.published_score_override,a.total_score), NULL),
+                   e.end_at, UTC_TIMESTAMP(6),
+                   e.voided_at IS NULL AND a.status='InProgress' AND COALESCE(a.write_session_hash=@session,FALSE)
                    AND (e.end_at IS NULL OR UTC_TIMESTAMP(6)<e.end_at)
             FROM exam_attempts a JOIN exams e ON e.id=a.exam_id
             LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id
             WHERE a.user_id=@user AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
+              AND (@exam IS NULL OR e.voided_at IS NULL)
               AND (@attempt IS NULL OR a.id=@attempt) AND (@exam IS NULL OR a.exam_id=@exam)
             """, connection);
         read.Parameters.AddWithValue("@attempt", (object?)attemptId ?? DBNull.Value);
@@ -111,7 +114,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         var result = new List<AttemptQuestionRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0), eq.question_type, a.answer_text FROM exam_attempts t JOIN exams e ON e.id=t.exam_id LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND ea.access_revoked_at IS NULL AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
+        await using var command = new MySqlCommand("SELECT eq.question_id, eq.stem, eq.option_a, eq.option_b, eq.option_c, eq.option_d, a.selected_option, COALESCE(a.revision,0), eq.question_type, a.answer_text FROM exam_attempts t JOIN exams e ON e.id=t.exam_id LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id JOIN exam_questions eq ON eq.exam_id=t.exam_id LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND e.voided_at IS NULL AND ea.access_revoked_at IS NULL AND (e.end_at IS NULL OR UTC_TIMESTAMP() < e.end_at) ORDER BY eq.sort_order", connection);
         command.Parameters.AddWithValue("@attempt", attemptId);
         command.Parameters.AddWithValue("@user", userId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -132,7 +135,8 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
             LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id AND eq.question_id=@question
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id
-            WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND ea.access_revoked_at IS NULL
+            WHERE t.id=@attempt AND t.user_id=@user AND t.status='InProgress' AND e.voided_at IS NULL AND ea.access_revoked_at IS NULL
+              AND EXISTS (SELECT 1 FROM app_users u WHERE u.id=t.user_id AND u.disabled_at IS NULL)
             FOR UPDATE
             """, connection, transaction);
         lookup.Parameters.AddWithValue("@question", request.QuestionId);

@@ -2,7 +2,8 @@ using MySqlConnector;
 
 internal sealed class GradeStore(string connectionString, ExamDatabase database)
 {
-    public async Task<bool?> SetAttemptValidityAsync(long teacherId, long examId, long attemptId, bool isInvalid, string reason, CancellationToken ct)
+    public async Task<bool?> SetAttemptValidityAsync(long teacherId, long examId, long attemptId, bool isInvalid, string reason,
+        string? publicCategory, string? publicNote, CancellationToken ct)
     {
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
@@ -27,7 +28,8 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         await reader.DisposeAsync();
 
         await using var change = new MySqlCommand("""
-            UPDATE exam_attempts SET invalid_reason=IF(@invalid,@reason,NULL) WHERE id=@attempt;
+            UPDATE exam_attempts SET invalid_reason=IF(@invalid,@reason,NULL),
+                invalid_category=IF(@invalid,@category,NULL), invalid_public_note=IF(@invalid,@note,NULL) WHERE id=@attempt;
             INSERT INTO exam_attempt_validity_history(attempt_id,teacher_id,is_invalid,reason,changed_at)
             VALUES (@attempt,@teacher,@invalid,@reason,UTC_TIMESTAMP(6));
             """, connection, transaction);
@@ -35,6 +37,8 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         change.Parameters.AddWithValue("@teacher", teacherId);
         change.Parameters.AddWithValue("@invalid", isInvalid);
         change.Parameters.AddWithValue("@reason", reason);
+        change.Parameters.AddWithValue("@category", publicCategory);
+        change.Parameters.AddWithValue("@note", publicNote);
         await change.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
         return true;
@@ -43,7 +47,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
     private static async Task<bool?> LockGradeReleaseAsync(MySqlConnection connection, MySqlTransaction transaction, long teacherId, long examId, CancellationToken ct)
     {
         await using var command = new MySqlCommand("""
-            SELECT COALESCE(end_at <= UTC_TIMESTAMP(6),FALSE) AND NOT grades_published
+            SELECT COALESCE(end_at <= UTC_TIMESTAMP(6),FALSE) AND NOT grades_published AND voided_at IS NULL
             FROM exams WHERE id=@exam AND created_by=@teacher FOR UPDATE
             """, connection, transaction);
         command.Parameters.AddWithValue("@exam", examId);
@@ -57,7 +61,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published, eq.question_type, ans.judge_status, eq.definition, a.invalid_reason IS NOT NULL, ea.access_revoked_at IS NOT NULL FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id WHERE a.id=@attempt AND e.created_by=@teacher FOR UPDATE", connection, transaction);
+        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published, eq.question_type, ans.judge_status, eq.definition, a.invalid_reason IS NOT NULL, ea.access_revoked_at IS NOT NULL FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id WHERE a.id=@attempt AND e.created_by=@teacher AND e.voided_at IS NULL FOR UPDATE", connection, transaction);
         lookup.Parameters.AddWithValue("@question", questionId);
         lookup.Parameters.AddWithValue("@attempt", attemptId);
         lookup.Parameters.AddWithValue("@teacher", teacherId);
@@ -103,7 +107,11 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         var canChange = await LockGradeReleaseAsync(connection, transaction, teacherId, examId, cancellationToken);
         if (canChange is null) return null;
         await using var update = new MySqlCommand($"""
-            UPDATE exams SET grades_published=TRUE
+            UPDATE exams SET grades_published=TRUE,
+                attendance_assigned=(SELECT COUNT(*) FROM exam_assignments s WHERE s.exam_id=@exam AND s.access_revoked_at IS NULL),
+                attendance_submitted=(SELECT COUNT(*) FROM exam_attempts t JOIN exam_assignments s
+                    ON s.exam_id=t.exam_id AND s.user_id=t.user_id
+                    WHERE t.exam_id=@exam AND s.access_revoked_at IS NULL AND t.status='Submitted')
             WHERE id=@exam AND created_by=@teacher AND end_at <= UTC_TIMESTAMP(6)
               AND NOT EXISTS (
                   SELECT 1 FROM exam_attempts t
@@ -136,7 +144,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
                    COALESCE(a.selected_option,0), eq.correct_option, COALESCE(g.points,a.points,0),
                    eq.points, g.attempt_id IS NOT NULL, eq.question_type, a.answer_text, a.points,
                    g.feedback, a.judge_status, a.judge_results, eq.definition,
-                   t.invalid_reason IS NULL AND ea.access_revoked_at IS NULL
+                   t.invalid_reason IS NULL AND ea.access_revoked_at IS NULL AND e.voided_at IS NULL
             FROM exam_attempts t
             JOIN exams e ON e.id=t.exam_id
             LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
@@ -146,7 +154,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
             WHERE t.id=@attempt AND t.status='Submitted'
               AND ((@teacher AND e.created_by=@user)
                    OR (NOT @teacher AND t.user_id=@user AND ea.access_revoked_at IS NULL AND t.invalid_reason IS NULL
-                       AND e.grades_published AND e.end_at <= UTC_TIMESTAMP()))
+                       AND e.grades_published AND e.voided_at IS NULL AND e.end_at <= UTC_TIMESTAMP()))
             ORDER BY eq.sort_order
             """, connection);
         command.Parameters.AddWithValue("@attempt", attemptId);
@@ -185,18 +193,20 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = new MySqlCommand("""
-            SELECT a.id,e.title,IF(a.invalid_reason IS NULL,a.total_score,NULL),a.submitted_at,a.invalid_reason IS NOT NULL
+            SELECT a.id,e.title,IF(a.invalid_reason IS NULL,COALESCE(a.published_score_override,a.total_score),NULL),
+                a.submitted_at,a.invalid_reason IS NOT NULL,a.invalid_category,a.invalid_public_note,a.corrected_at
             FROM exam_attempts a JOIN exams e ON e.id=a.exam_id
             JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id
             WHERE a.user_id=@student AND ea.access_revoked_at IS NULL AND a.status='Submitted'
-              AND e.grades_published=TRUE AND e.end_at <= UTC_TIMESTAMP()
+              AND e.grades_published=TRUE AND e.voided_at IS NULL AND e.end_at <= UTC_TIMESTAMP()
             ORDER BY a.submitted_at DESC
             """, connection);
         command.Parameters.AddWithValue("@student", studentId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             result.Add(new GradeRecord(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                reader.GetDateTime(3), reader.GetBoolean(4)));
+                reader.GetDateTime(3), reader.GetBoolean(4), ExamDbValues.NullableText(reader, 5), ExamDbValues.NullableText(reader, 6),
+                reader.IsDBNull(7) ? null : DateTime.SpecifyKind(reader.GetDateTime(7), DateTimeKind.Utc)));
         return result;
     }
 }

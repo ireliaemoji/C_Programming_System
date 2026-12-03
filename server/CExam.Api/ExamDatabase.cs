@@ -236,6 +236,7 @@ public sealed class ExamDatabase
         await ApplyMigrationAsync(connection, 12, "012_exam_events.sql", ct);
         await ApplyMigrationAsync(connection, 13, "013_invalid_attempts.sql", ct);
         await ApplyMigrationAsync(connection, 14, "014_practice_history.sql", ct);
+        await ApplyMigrationAsync(connection, 15, "015_exam_governance.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -256,6 +257,19 @@ public sealed class ExamDatabase
         }
         if (version == 11) await EnsureColumnAsync(connection, "exams", "instructions", "TEXT NULL", ct);
         if (version == 13) await EnsureColumnAsync(connection, "exam_attempts", "invalid_reason", "VARCHAR(1000) NULL", ct);
+        if (version == 15)
+        {
+            await EnsureColumnAsync(connection, "exams", "voided_at", "DATETIME(6) NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "void_public_note", "VARCHAR(500) NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "event_retention_hold", "BOOLEAN NOT NULL DEFAULT FALSE", ct);
+            await EnsureColumnAsync(connection, "exams", "attendance_assigned", "INT NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "attendance_submitted", "INT NULL", ct);
+            await EnsureColumnAsync(connection, "exam_attempts", "invalid_category", "VARCHAR(40) NULL", ct);
+            await EnsureColumnAsync(connection, "exam_attempts", "invalid_public_note", "VARCHAR(500) NULL", ct);
+            await EnsureColumnAsync(connection, "exam_attempts", "published_score_override", "INT NULL", ct);
+            await EnsureColumnAsync(connection, "exam_attempts", "corrected_at", "DATETIME(6) NULL", ct);
+            await EnsureColumnAsync(connection, "app_users", "disabled_at", "DATETIME(6) NULL", ct);
+        }
         using var stream = typeof(ExamDatabase).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
             ?? throw new InvalidOperationException($"Database migration {version} is missing.");
         using var reader = new StreamReader(stream);

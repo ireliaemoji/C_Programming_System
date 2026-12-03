@@ -93,7 +93,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             {
                 await using var assign = new MySqlCommand("""
                     INSERT INTO exam_assignments(exam_id,user_id)
-                    SELECT e.id,u.id FROM exams e JOIN app_users u ON u.id=@student AND u.role='Student'
+                    SELECT e.id,u.id FROM exams e JOIN app_users u ON u.id=@student AND u.role='Student' AND u.disabled_at IS NULL
                     WHERE e.id=@exam AND (e.school_id IS NULL OR EXISTS (
                         SELECT 1 FROM class_members cm
                         JOIN classes c ON c.id=cm.class_id
@@ -122,7 +122,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
                    (e.end_at IS NULL OR e.end_at>UTC_TIMESTAMP(6))
             FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id
             LEFT JOIN exam_questions eq ON eq.exam_id=e.id
-            WHERE e.id=@exam AND ea.user_id=@user AND e.is_published=TRUE AND ea.access_revoked_at IS NULL
+            WHERE e.id=@exam AND ea.user_id=@user AND e.is_published=TRUE AND e.voided_at IS NULL AND ea.access_revoked_at IS NULL
             GROUP BY e.id,e.title,e.instructions,e.start_at,e.end_at
             """, connection);
         command.Parameters.AddWithValue("@exam", exam);
@@ -139,10 +139,10 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         var result = new List<ExamSummary>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(eq.question_id), e.start_at, e.end_at, MAX(a.status), UTC_TIMESTAMP(6), MAX(a.id) FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id WHERE e.is_published=TRUE AND ea.user_id=@student AND ea.access_revoked_at IS NULL GROUP BY e.id, e.title, e.start_at, e.end_at ORDER BY e.id DESC", connection);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(eq.question_id), e.start_at, e.end_at, IF(e.voided_at IS NOT NULL,'Voided',MAX(a.status)), UTC_TIMESTAMP(6), MAX(a.id), e.void_public_note FROM exams e JOIN exam_assignments ea ON ea.exam_id=e.id LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=ea.user_id WHERE e.is_published=TRUE AND ea.user_id=@student AND ea.access_revoked_at IS NULL GROUP BY e.id, e.title, e.start_at, e.end_at, e.voided_at, e.void_public_note ORDER BY e.id DESC", connection);
         command.Parameters.AddWithValue("@student", studentId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) result.Add(new ExamSummary(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5), AsUtc(reader.GetDateTime(6)), reader.IsDBNull(7) ? null : reader.GetInt64(7)));
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new ExamSummary(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetDateTime(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetString(5), AsUtc(reader.GetDateTime(6)), reader.IsDBNull(7) ? null : reader.GetInt64(7), ExamDbValues.NullableText(reader, 8)));
         return result;
     }
 
@@ -152,10 +152,10 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         var result = new List<TeacherExamRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(DISTINCT eq.question_id), COUNT(DISTINCT ea.user_id), e.start_at, e.end_at, e.grades_published, COALESCE(e.end_at <= UTC_TIMESTAMP(), FALSE) FROM exams e LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_assignments ea ON ea.exam_id=e.id WHERE e.created_by=@teacher GROUP BY e.id, e.title, e.start_at, e.end_at, e.grades_published ORDER BY e.id DESC", connection);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(DISTINCT eq.question_id), COUNT(DISTINCT ea.user_id), e.start_at, e.end_at, e.grades_published, COALESCE(e.end_at <= UTC_TIMESTAMP(), FALSE), e.voided_at IS NOT NULL FROM exams e LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_assignments ea ON ea.exam_id=e.id WHERE e.created_by=@teacher GROUP BY e.id, e.title, e.start_at, e.end_at, e.grades_published, e.voided_at ORDER BY e.id DESC", connection);
         command.Parameters.AddWithValue("@teacher", teacherId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) result.Add(new TeacherExamRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetBoolean(6), reader.GetBoolean(7)));
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new TeacherExamRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetBoolean(8)));
         return result;
     }
 
