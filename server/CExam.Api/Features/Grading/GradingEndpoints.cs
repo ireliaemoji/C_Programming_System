@@ -4,6 +4,17 @@ internal static class GradingEndpoints
 {
     internal static void Map(RouteGroupBuilder teacher, RouteGroupBuilder api)
     {
+        teacher.MapPut("/exams/{examId:long}/attempts/{attemptId:long}/validity", async (long examId, long attemptId, AttemptValidityRequest request, ClaimsPrincipal user, GradeStore store, CancellationToken ct) =>
+        {
+            var reason = request.Reason?.Trim();
+            if (request.IsInvalid is not bool isInvalid || string.IsNullOrEmpty(reason) || reason.Length > ExamQuestionTypes.MaxFeedbackCharacters)
+                return Results.BadRequest(new { message = "请选择判定状态并填写 1–1000 字的原因。" });
+
+            var changed = await store.SetAttemptValidityAsync(user.UserId(), examId, attemptId, isInvalid, reason, ct);
+            return changed is null ? Results.NotFound() : changed.Value ? Results.Ok(new { isInvalid })
+                : Results.Conflict(new { message = "仅可在考试结束且成绩开放前调整仍有考试访问权的已交答卷。" });
+        });
+
         teacher.MapPost("/exams/{id:long}/publish-grades", async (long id, ClaimsPrincipal user, GradeStore store, CancellationToken cancellationToken) =>
         {
             var published = await store.PublishTeacherGradesAsync(user.UserId(), id, cancellationToken);

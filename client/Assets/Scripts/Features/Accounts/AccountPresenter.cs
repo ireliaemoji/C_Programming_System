@@ -103,14 +103,14 @@ internal sealed class AccountPresenter
                 emailCodeRequested = true;
                 UpdateAccountForm();
                 foreach (var layout in views) layout.accountPassword.SetTextWithoutNotify("");
-                setStatus("请从本地开发收件箱读取验证码。");
+                setStatus("请查看邮箱中的验证码。");
             });
         }
         else
         {
             var request = new AccountRequest { email = email, purpose = resetPassword ? "reset" : "verify" };
             yield return send("/api/auth/email-code", JsonUtility.ToJson(request),
-                _ => setStatus("若邮箱符合条件，请查看本地开发收件箱。"));
+                _ => setStatus("若邮箱符合条件，请查看邮箱中的验证码。"));
         }
         Busy = false;
     }
@@ -131,5 +131,5 @@ internal sealed class AccountPresenter
     }
 
     [Serializable] private sealed class AccountRequest { public string username, password, email, purpose, code, newPassword; }
-    [Serializable] internal sealed class AuthDto { public string token; public string username; public string role; }
+    [Serializable] internal sealed class AuthDto { public string token; public string username; public string role; public long userId; }
 }

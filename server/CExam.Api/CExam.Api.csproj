@@ -18,6 +18,8 @@
     <EmbeddedResource Include="Database/010_school_identity_revocation.sql" />
     <EmbeddedResource Include="Database/011_exam_templates.sql" />
     <EmbeddedResource Include="Database/012_exam_events.sql" />
+    <EmbeddedResource Include="Database/013_invalid_attempts.sql" />
+    <EmbeddedResource Include="Database/014_practice_history.sql" />
   </ItemGroup>
 
 </Project>

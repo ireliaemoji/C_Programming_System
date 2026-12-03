@@ -72,7 +72,7 @@ public sealed class AccountStore(
         insert.Parameters.AddWithValue("@user", user.Id);
         await insert.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
-        return (new AuthResponse(token, user.Username, user.Role), false);
+        return (new AuthResponse(token, user.Username, user.Role, user.Id), false);
     }
 
     public async Task<UserRecord?> FindSessionAsync(string token, CancellationToken ct)

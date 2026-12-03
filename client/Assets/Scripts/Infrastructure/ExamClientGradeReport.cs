@@ -30,7 +30,7 @@ public sealed partial class ExamClientDemo
         list.Add(exam.title, "成绩汇总", "返回答卷", () => StartCoroutine(LoadTeacherAttempts(exam)));
         var average = report.publishedCount > 0 ? report.averageScore.ToString("0.00", CultureInfo.InvariantCulture) + " 分" : "暂无";
         list.AddExpanded("单场考试汇总",
-            $"应考 {report.assignedCount} 人 · 已交 {report.submittedCount} 人 · 待评分 {report.pendingCount} 人\n已发布 {report.publishedCount} 人 · 平均分 {average}",
+            $"原分配 {report.originalAssignedCount} 人 · 应考 {report.assignedCount} 人 · 已交 {report.submittedCount} 人\n待评分 {report.pendingCount} 人 · 无效 {report.invalidCount} 人 · 访问已撤销 {report.revokedCount} 人\n已发布 {report.publishedCount} 人 · 平均分 {average}",
             "导出 CSV", () => StartCoroutine(ExportTeacherGradeReport(exam.id)));
         foreach (var row in report.rows ?? Array.Empty<TeacherGradeRowDto>())
         {
@@ -66,7 +66,7 @@ public sealed partial class ExamClientDemo
 
     [Serializable] private sealed class TeacherGradeReportDto
     {
-        public int assignedCount, submittedCount, pendingCount, publishedCount;
+        public int originalAssignedCount, assignedCount, submittedCount, pendingCount, publishedCount, invalidCount, revokedCount;
         public float averageScore;
         public TeacherGradeRowDto[] rows;
     }

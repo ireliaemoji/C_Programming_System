@@ -3,7 +3,8 @@ using System.Text;
 using MySqlConnector;
 
 public sealed record TeacherGradeRow(string StudentUsername, string Status, int? Score, DateTime? SubmittedAt);
-public sealed record TeacherGradeReport(int AssignedCount, int SubmittedCount, int PendingCount, int PublishedCount, decimal? AverageScore, IReadOnlyList<TeacherGradeRow> Rows)
+public sealed record TeacherGradeReport(int AssignedCount, int SubmittedCount, int PendingCount, int PublishedCount,
+    decimal? AverageScore, IReadOnlyList<TeacherGradeRow> Rows, int OriginalAssignedCount, int InvalidCount, int RevokedCount)
 {
     public string ToCsv()
     {
@@ -31,16 +32,13 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        await using var command = new MySqlCommand("""
-            SELECT e.grades_published, COALESCE(e.end_at<=UTC_TIMESTAMP(),FALSE), u.username, a.status, a.total_score,
-                   a.submitted_at, EXISTS (
-                       SELECT 1 FROM exam_answers pa
-                       LEFT JOIN exam_grade_overrides pg ON pg.attempt_id=pa.attempt_id AND pg.question_id=pa.question_id
-                       WHERE pa.attempt_id=a.id AND (pa.judge_status='Pending' OR (pa.judge_status='SystemError' AND pg.attempt_id IS NULL))
-                   )
+        await using var command = new MySqlCommand($"""
+            SELECT e.grades_published, COALESCE(e.end_at<=UTC_TIMESTAMP(),FALSE), u.username, t.status, t.total_score,
+                   t.submitted_at, EXISTS ({AttemptScore.PendingGrading}), s.access_revoked_at IS NOT NULL,
+                   t.invalid_reason IS NOT NULL
             FROM exams e LEFT JOIN exam_assignments s ON s.exam_id=e.id
             LEFT JOIN app_users u ON u.id=s.user_id
-            LEFT JOIN exam_attempts a ON a.exam_id=e.id AND a.user_id=s.user_id
+            LEFT JOIN exam_attempts t ON t.exam_id=e.id AND t.user_id=s.user_id
             WHERE e.id=@exam AND e.created_by=@teacher
             ORDER BY u.username
             """, connection);
@@ -52,22 +50,30 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
         var rows = new List<TeacherGradeRow>();
         var submitted = 0;
         var pending = 0;
+        var revoked = 0;
+        var invalid = 0;
         do
         {
             if (reader.IsDBNull(2)) continue;
             var status = reader.IsDBNull(3) ? null : reader.GetString(3);
-            var isSubmitted = status == "Submitted";
+            var accessRevoked = reader.GetBoolean(7);
+            var isInvalid = !accessRevoked && reader.GetBoolean(8);
+            var isSubmitted = !accessRevoked && status == "Submitted";
+            if (accessRevoked) revoked++;
+            if (isInvalid) invalid++;
             if (isSubmitted) submitted++;
-            var ungraded = isSubmitted && (reader.IsDBNull(4) || reader.GetBoolean(6));
+            var ungraded = isSubmitted && !isInvalid && (reader.IsDBNull(4) || reader.GetBoolean(6));
             if (ungraded) pending++;
-            int? score = isSubmitted && !ungraded && reader.GetBoolean(0) ? reader.GetInt32(4) : null;
-            var label = status switch
+            int? score = isSubmitted && !isInvalid && !ungraded && reader.GetBoolean(0) ? reader.GetInt32(4) : null;
+            var label = (accessRevoked, isInvalid, status) switch
             {
-                null => reader.GetBoolean(1) ? "缺考" : "未开考",
-                "Submitted" when ungraded => "待评分",
-                "Submitted" when score.HasValue => "已发布",
-                "Submitted" => "待发布",
-                "InProgress" => "未交卷",
+                (true, _, _) => "访问已撤销",
+                (_, true, _) => "答卷无效",
+                (_, _, null) => reader.GetBoolean(1) ? "缺考" : "未开考",
+                (_, _, "Submitted") when ungraded => "待评分",
+                (_, _, "Submitted") when score.HasValue => "已发布",
+                (_, _, "Submitted") => "待发布",
+                (_, _, "InProgress") => "未交卷",
                 _ => status
             };
             rows.Add(new TeacherGradeRow(reader.GetString(2), label, score,
@@ -76,6 +82,6 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
 
         var grades = rows.Where(row => row.Score.HasValue).Select(row => (decimal)row.Score!.Value).ToArray();
         decimal? average = grades.Length == 0 ? null : Math.Round(grades.Average(), 2, MidpointRounding.AwayFromZero);
-        return new TeacherGradeReport(rows.Count, submitted, pending, grades.Length, average, rows);
+        return new TeacherGradeReport(rows.Count - revoked, submitted, pending, grades.Length, average, rows, rows.Count, invalid, revoked);
     }
 }

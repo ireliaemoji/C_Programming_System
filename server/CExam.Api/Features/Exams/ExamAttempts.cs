@@ -25,19 +25,27 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         var result = new List<TeacherAttemptRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("""
-            SELECT a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at, COUNT(DISTINCT CASE WHEN ans.selected_option>0 OR ans.answer_text IS NOT NULL THEN ans.question_id END), COUNT(DISTINCT eq.question_id),
-            EXISTS (SELECT 1 FROM exam_answers pa
-                    LEFT JOIN exam_grade_overrides pg ON pg.attempt_id=pa.attempt_id AND pg.question_id=pa.question_id
-                    WHERE pa.attempt_id=a.id AND (pa.judge_status='Pending' OR (pa.judge_status='SystemError' AND pg.attempt_id IS NULL)))
-            FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN app_users u ON u.id=a.user_id JOIN exam_questions eq ON eq.exam_id=a.exam_id LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id WHERE e.id=@exam AND e.created_by=@teacher GROUP BY a.id, a.exam_id, u.username, a.status, a.total_score, a.submitted_at ORDER BY a.submitted_at IS NULL, a.submitted_at DESC, a.id DESC
+        await using var command = new MySqlCommand($"""
+            SELECT t.id, t.exam_id, u.username, t.status, t.total_score, t.submitted_at, COUNT(DISTINCT CASE WHEN ans.selected_option>0 OR ans.answer_text IS NOT NULL THEN ans.question_id END), COUNT(DISTINCT eq.question_id),
+            t.status='Submitted' AND t.invalid_reason IS NULL AND ea.access_revoked_at IS NULL
+                AND (t.total_score IS NULL OR EXISTS ({AttemptScore.PendingGrading})),
+            t.invalid_reason, ea.access_revoked_at IS NOT NULL
+            FROM exam_attempts t JOIN exams e ON e.id=t.exam_id JOIN app_users u ON u.id=t.user_id
+            JOIN exam_questions eq ON eq.exam_id=t.exam_id
+            LEFT JOIN exam_answers ans ON ans.attempt_id=t.id AND ans.question_id=eq.question_id
+            LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
+            WHERE e.id=@exam AND e.created_by=@teacher
+            GROUP BY t.id, t.exam_id, u.username, t.status, t.total_score, t.submitted_at, t.invalid_reason, ea.access_revoked_at
+            ORDER BY t.submitted_at IS NULL, t.submitted_at DESC, t.id DESC
             """, connection);
         command.Parameters.AddWithValue("@exam", examId);
         command.Parameters.AddWithValue("@teacher", teacherId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            result.Add(new TeacherAttemptRecord(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetInt32(6), reader.GetInt32(7), reader.GetBoolean(8)));
+            result.Add(new TeacherAttemptRecord(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetInt32(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5),
+                reader.GetInt32(6), reader.GetInt32(7), reader.GetBoolean(8), ExamDbValues.NullableText(reader, 9), reader.GetBoolean(10)));
         }
         return result;
     }
@@ -77,7 +85,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         CancellationToken cancellationToken, long? attemptId = null, long? examId = null)
     {
         await using var read = new MySqlCommand("""
-            SELECT a.id, a.exam_id, a.status, IF(e.grades_published, a.total_score, NULL), e.end_at, UTC_TIMESTAMP(6),
+            SELECT a.id, a.exam_id, a.status, IF(e.grades_published AND a.invalid_reason IS NULL, a.total_score, NULL), e.end_at, UTC_TIMESTAMP(6),
                    a.status='InProgress' AND COALESCE(a.write_session_hash=@session,FALSE)
                    AND (e.end_at IS NULL OR UTC_TIMESTAMP(6)<e.end_at)
             FROM exam_attempts a JOIN exams e ON e.id=a.exam_id
@@ -173,7 +181,9 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         save.Parameters.AddWithValue("@points", points);
         save.Parameters.AddWithValue("@revision", revision);
         save.Parameters.AddWithValue("@text", answerText);
-        save.Parameters.AddWithValue("@judge", type == ExamQuestionTypes.Program && answerText is not null ? "Pending" : null);
+        save.Parameters.AddWithValue("@judge", type == ExamQuestionTypes.Program && answerText is not null
+            ? definition?.ScoringMode == ExamQuestionTypes.Manual ? "AwaitingManual" : "Pending"
+            : null);
         await save.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ExamAnswerSave.Saved;

@@ -196,9 +196,10 @@ public sealed partial class ExamClientDemo
         view.questionList.Clear();
         foreach (var question in teacherWorkspace.Questions)
         {
-            var editable = question.canEdit && (question.questionType == FillBlank || question.questionType == ProgramQuestion);
+            var editable = question.canEdit;
+            var action = question.questionType == "SingleChoice" ? "编辑解析" : "编辑";
             view.questionList.Add($"#{question.id}　{question.stem}", $"{QuestionTypeName(question.questionType)} · {question.points} 分",
-                editable ? "编辑" : null, editable ? () => OpenQuestionEditor(question) : (Action)null);
+                editable ? action : null, editable ? () => OpenQuestionEditor(question) : (Action)null);
         }
     }
 

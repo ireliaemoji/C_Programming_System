@@ -2,6 +2,8 @@ using System.Security.Claims;
 
 internal static class QuestionsEndpoints
 {
+    private sealed record PracticeExplanationRequest(string? PracticeExplanation);
+
     internal static void Map(RouteGroupBuilder teacher)
     {
         teacher.MapGet("/questions", async (ClaimsPrincipal user, QuestionStore store, CancellationToken cancellationToken) =>
@@ -19,6 +21,15 @@ internal static class QuestionsEndpoints
         {
             if (ExamQuestionTypes.Validate(request) is { } message) return Results.BadRequest(new { message });
             return await store.UpdateQuestionAsync(user.UserId(), id, request, cancellationToken) ? Results.Ok() : Results.NotFound();
+        });
+
+        teacher.MapPatch("/questions/{id:long}/practice-explanation", async (long id, PracticeExplanationRequest request, ClaimsPrincipal user, QuestionStore store, CancellationToken ct) =>
+        {
+            var explanation = request.PracticeExplanation?.Trim();
+            if (explanation is null || explanation.Length > 500)
+                return Results.BadRequest(new { message = "请提供解析，最多 500 字，可留空清除。" });
+            return await store.UpdatePracticeExplanationAsync(user.UserId(), id, explanation, ct)
+                ? Results.Ok() : Results.NotFound();
         });
 
         teacher.MapPost("/questions/import", async (HttpRequest http, ClaimsPrincipal user, QuestionStore store, QuestionImportService importer, CancellationToken cancellationToken) =>

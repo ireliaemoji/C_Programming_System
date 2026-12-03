@@ -13,15 +13,22 @@ var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeache
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
-var localAccounts = new LocalAccountOptions(builder.Configuration["Accounts:LocalOutbox"]);
-builder.Services.AddSingleton(localAccounts);
+var localAccountOutbox = builder.Configuration["Accounts:LocalOutbox"];
+var resendApiKey = builder.Configuration["Accounts:Resend:ApiKey"];
+var resendFrom = builder.Configuration["Accounts:Resend:From"];
+var resendConfigured = !string.IsNullOrWhiteSpace(resendApiKey) || !string.IsNullOrWhiteSpace(resendFrom);
+if (resendConfigured && !string.IsNullOrWhiteSpace(localAccountOutbox))
+    throw new InvalidOperationException("Choose either local account outbox or Resend.");
+if (resendConfigured && (string.IsNullOrWhiteSpace(resendApiKey) || !System.Net.Mail.MailAddress.TryCreate(resendFrom, out _)))
+    throw new InvalidOperationException("Resend requires an API key and valid sender address.");
+builder.Services.AddHttpClient<AccountCodeDelivery>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher>();
 builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
 builder.Services.AddSingleton(services => new ExamDatabase(connectionString,
-    services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+    services.GetRequiredService<IPasswordHasher<UserRecord>>(), !string.IsNullOrWhiteSpace(localAccountOutbox)));
 builder.Services.AddSingleton(services => new QuestionStore(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new PracticeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
-builder.Services.AddSingleton(services => new TeacherClassStore(connectionString, services.GetRequiredService<ExamDatabase>(), !string.IsNullOrWhiteSpace(localAccounts.Outbox)));
+builder.Services.AddSingleton(services => new TeacherClassStore(connectionString, services.GetRequiredService<ExamDatabase>(), !string.IsNullOrWhiteSpace(localAccountOutbox)));
 builder.Services.AddSingleton(services => new ExamPublication(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamTemplates(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ExamEvents(connectionString, services.GetRequiredService<ExamDatabase>()));

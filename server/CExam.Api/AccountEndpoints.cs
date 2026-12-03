@@ -1,9 +1,5 @@
-using System.Net;
 using System.Net.Mail;
 using System.Security.Claims;
-using System.Text.Json;
-
-public sealed record LocalAccountOptions(string? Outbox);
 
 public static class AccountEndpoints
 {
@@ -26,46 +22,46 @@ public static class AccountEndpoints
             return login.Session is null ? Results.Unauthorized() : Results.Ok(login.Session);
         });
 
-        limited.MapPost("/register", async (RegisterRequest request, HttpContext context, LocalAccountOptions local, AccountStore accounts, CancellationToken ct) =>
+        limited.MapPost("/register", async (RegisterRequest request, HttpContext context, AccountCodeDelivery delivery, AccountStore accounts, CancellationToken ct) =>
         {
-            if (!LocalEnabled(context, local)) return Results.NotFound();
+            if (!delivery.Enabled(context)) return Results.NotFound();
             var username = request.Username?.Trim();
             if (string.IsNullOrWhiteSpace(username) || username.Length > 64 || !ValidPassword(request.Password))
                 return Results.BadRequest(new { message = "用户名不能为空且密码须为 8 至 1024 位。" });
 
             var email = NormalizeEmail(request.Email);
-            if (request.Email is not null && email is null)
+            if ((request.Email is not null || delivery.RequiresEmail) && email is null)
                 return Results.BadRequest(new { message = "请输入有效邮箱。" });
 
             var id = await accounts.RegisterAsync(username, request.Password, email, ct);
             if (id is null) return Results.Conflict(new { message = "用户名或邮箱已存在。" });
-            if (email is not null) await DeliverCodeAsync(accounts, local.Outbox!, email, VerifyPurpose, ct);
+            if (email is not null) await delivery.DeliverAsync(accounts, email, VerifyPurpose, ct);
             return Results.Ok(new { id, verificationRequired = email is not null });
         });
 
-        limited.MapPost("/email-code", async (EmailCodeRequest request, HttpContext context, LocalAccountOptions local, AccountStore accounts, CancellationToken ct) =>
+        limited.MapPost("/email-code", async (EmailCodeRequest request, HttpContext context, AccountCodeDelivery delivery, AccountStore accounts, CancellationToken ct) =>
         {
-            if (!LocalEnabled(context, local)) return Results.NotFound();
+            if (!delivery.Enabled(context)) return Results.NotFound();
             var email = NormalizeEmail(request.Email);
             if (email is null || request.Purpose is not (VerifyPurpose or ResetPurpose))
                 return Results.BadRequest(new { message = "邮箱或验证码用途无效。" });
 
-            await DeliverCodeAsync(accounts, local.Outbox!, email, request.Purpose, ct);
+            await delivery.DeliverAsync(accounts, email, request.Purpose, ct);
             return Results.Accepted();
         });
 
-        limited.MapPost("/verify-email", async (VerifyEmailRequest request, HttpContext context, LocalAccountOptions local, AccountStore accounts, CancellationToken ct) =>
+        limited.MapPost("/verify-email", async (VerifyEmailRequest request, HttpContext context, AccountCodeDelivery delivery, AccountStore accounts, CancellationToken ct) =>
         {
-            if (!LocalEnabled(context, local)) return Results.NotFound();
+            if (!delivery.Enabled(context)) return Results.NotFound();
             var email = NormalizeEmail(request.Email);
             return email is not null && ValidCode(request.Code) &&
                 await accounts.ConsumeCodeAsync(email, VerifyPurpose, request.Code, null, ct)
                 ? Results.Ok() : Results.BadRequest(new { message = InvalidCode });
         });
 
-        limited.MapPost("/reset-password", async (ResetPasswordRequest request, HttpContext context, LocalAccountOptions local, AccountStore accounts, CancellationToken ct) =>
+        limited.MapPost("/reset-password", async (ResetPasswordRequest request, HttpContext context, AccountCodeDelivery delivery, AccountStore accounts, CancellationToken ct) =>
         {
-            if (!LocalEnabled(context, local)) return Results.NotFound();
+            if (!delivery.Enabled(context)) return Results.NotFound();
             var email = NormalizeEmail(request.Email);
             if (!ValidPassword(request.NewPassword))
                 return Results.BadRequest(new { message = "新密码须为 8 至 1024 位。" });
@@ -88,10 +84,6 @@ public static class AccountEndpoints
     public static long UserId(this ClaimsPrincipal user) =>
         long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!, System.Globalization.CultureInfo.InvariantCulture);
 
-    private static bool LocalEnabled(HttpContext context, LocalAccountOptions local) =>
-        !string.IsNullOrWhiteSpace(local.Outbox) &&
-        context.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote);
-
     private static bool ValidPassword(string? password) =>
         !string.IsNullOrWhiteSpace(password) && password.Length is >= 8 and <= 1024;
 
@@ -102,19 +94,6 @@ public static class AccountEndpoints
         var email = value?.Trim();
         return email is { Length: <= 254 } && MailAddress.TryCreate(email, out var address) && address.Address == email
             ? email.ToLowerInvariant() : null;
-    }
-
-    private static async Task DeliverCodeAsync(AccountStore accounts, string outbox, string email, string purpose, CancellationToken ct)
-    {
-        var code = await accounts.IssueCodeAsync(email, purpose, ct);
-        if (code is null) return;
-
-        var id = Guid.NewGuid().ToString("N");
-        var path = Path.Combine(outbox, id + ".json");
-        Directory.CreateDirectory(outbox);
-        var message = JsonSerializer.Serialize(new { to = email, purpose, code });
-        await File.WriteAllTextAsync(path + ".tmp", message, ct);
-        File.Move(path + ".tmp", path);
     }
 
     private sealed record RegisterRequest(string Username, string Password, string? Email);

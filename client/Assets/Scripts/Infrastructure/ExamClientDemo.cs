@@ -45,6 +45,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     private void Update()
     {
         TickExamEvents();
+        TickPracticeSync();
         if (examSession.Exam == null || submitting) return;
         if (DeadlineReached)
         {
@@ -88,6 +89,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 token = auth.token;
                 role = auth.role;
                 signedInName = auth.username;
+                OpenPracticeSync(auth.userId);
                 QueueUi(() => { if (role == "Teacher") ShowTeacherHome(); else ShowStudentHome(); });
             });
         v.logout.onClick.AddListener(() => StartCoroutine(Logout()));
@@ -102,6 +104,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         v.shortcuts[1].onClick.AddListener(() => QueueUi(OpenPractice));
         BindSchoolIdentity(v);
         BindPractice(v.practice);
+        v.loginCard.transform.Find("GuestPractice").GetComponent<Button>().onClick.AddListener(() =>
+        {
+            if (!accounts.Busy) QueueUi(OpenGuestPractice);
+        });
         v.shortcuts[3].onClick.AddListener(() => StartCoroutine(LoadGrades()));
         var teacherPages = new[] { UiPage.Classes, UiPage.Questions, UiPage.Publish, UiPage.Exams };
         for (var i = 0; i < v.teacherShortcuts.Length; i++)
@@ -388,6 +394,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         exportingGradeReport = false;
         teacherWorkspace.Clear();
         ResetExamEventQueue();
+        ResetPracticeSync();
         templates = Array.Empty<TemplateDto>();
         templateBusy = false;
         ApplyExamTemplate(null, false);
@@ -446,8 +453,9 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             {
                 var submitted = attemptItem.status == "Submitted";
                 var detail = submitted
-                    ? $"{(attemptItem.gradingPending ? "待评分" : $"{attemptItem.totalScore} 分")}　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题　提交于 {attemptItem.submittedAt}"
+                    ? $"{DescribeTeacherAttempt(attemptItem)}　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题　提交于 {attemptItem.submittedAt}"
                     : $"未交卷　已答 {attemptItem.answeredCount}/{attemptItem.questionCount} 题";
+                if (!submitted && attemptItem.accessRevoked) detail = "访问已撤销　" + detail;
                 v.teacherExamList.Add(attemptItem.studentUsername, detail, submitted ? "查看答卷" : null,
                     submitted ? () => StartCoroutine(LoadTeacherAnswers(exam, attemptItem)) : (Action)null);
                 v.teacherExamList.Add("考试事件", attemptItem.studentUsername, "查看时间线",
@@ -500,17 +508,72 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         {
             v.gradeEditor.SetActive(false);
             v.teacherExamList.Clear();
-            var pending = answers.Any(a => a.judgeStatus == "Pending" || (a.judgeStatus == "SystemError" && !a.manuallyGraded));
-            var total = pending ? "待评分" : $"总分 {answers.Sum(a => (long)a.points)}/{answers.Sum(a => (long)a.maxPoints)}";
+            var pending = answers.Any(a => a.gradingPending);
+            var excluded = attemptItem.accessRevoked || !string.IsNullOrEmpty(attemptItem.invalidReason);
+            var total = excluded ? DescribeTeacherAttempt(attemptItem)
+                : pending ? "待评分" : $"总分 {answers.Sum(a => (long)a.points)}/{answers.Sum(a => (long)a.maxPoints)}";
             v.teacherExamList.Add(attemptItem.studentUsername, $"{exam.title}　{total}",
                 "返回", () => StartCoroutine(LoadTeacherAttempts(exam)));
+            var hasInvalidReason = !string.IsNullOrEmpty(attemptItem.invalidReason);
+            if (hasInvalidReason)
+                v.teacherExamList.AddExpanded("无效判定原因", attemptItem.invalidReason, null, null);
+            if (exam.hasEnded && !exam.gradesPublished && !attemptItem.accessRevoked)
+                v.teacherExamList.Add("答卷有效性", "", hasInvalidReason ? "撤回判定" : "判为无效",
+                    () => QueueUi(() => ShowAttemptValidityEditor(exam, attemptItem, answers, !hasInvalidReason)));
             v.teacherExamList.Add("评测和批改结果", "", "刷新", () => StartCoroutine(LoadTeacherAnswers(exam, attemptItem)));
             foreach (var answer in answers)
             {
-                Action edit = exam.gradesPublished || answer.judgeStatus == "Pending" ? null : () => QueueUi(() => ShowScoreChoices(exam, attemptItem, answers, answer));
+                Action edit = exam.gradesPublished || excluded || !answer.canGrade ? null : () => QueueUi(() => ShowScoreChoices(exam, attemptItem, answers, answer));
                 AddReviewAnswer(v.teacherExamList, answer, edit);
             }
         }
+    }
+
+    private static string DescribeTeacherAttempt(TeacherAttemptDto attempt)
+    {
+        if (attempt.accessRevoked) return "访问已撤销";
+        if (!string.IsNullOrEmpty(attempt.invalidReason)) return "答卷无效";
+        return attempt.gradingPending ? "待评分" : $"{attempt.totalScore} 分";
+    }
+
+    private void ShowAttemptValidityEditor(TeacherExamDto exam, TeacherAttemptDto attempt, ReviewAnswerDto[] answers, bool isInvalid)
+    {
+        foreach (var view in uiRoot.Views)
+        {
+            view.gradePoints.gameObject.SetActive(false);
+            view.gradeHint.text = isInvalid ? "确认判为无效，请填写原因" : "确认撤回无效判定，请填写原因";
+            view.gradeFeedback.SetTextWithoutNotify("");
+            view.saveGrade.onClick.RemoveAllListeners();
+            view.saveGrade.onClick.AddListener(() =>
+            {
+                var reason = view.gradeFeedback.text.Trim();
+                if (reason.Length == 0 || reason.Length > 1000)
+                {
+                    SetStatus("请填写 1–1000 字的原因。");
+                    return;
+                }
+                StartCoroutine(SaveAttemptValidity(exam, attempt, isInvalid, reason));
+            });
+            view.closeGradeEditor.onClick.RemoveAllListeners();
+            view.closeGradeEditor.onClick.AddListener(() => QueueUi(() => ShowTeacherAnswers(exam, attempt, answers)));
+            view.gradeEditor.SetActive(true);
+        }
+    }
+
+    private IEnumerator SaveAttemptValidity(TeacherExamDto exam, TeacherAttemptDto attempt, bool isInvalid, string reason)
+    {
+        if (reviewMutationPending) yield break;
+        reviewMutationPending = true;
+        var session = token;
+        var request = JsonUtility.ToJson(new AttemptValidityRequest { isInvalid = isInvalid, reason = reason });
+        yield return Send($"/api/teacher/exams/{exam.id}/attempts/{attempt.id}/validity", request, "PUT", session, _ =>
+        {
+            if (session != token) return;
+            foreach (var view in uiRoot.Views) view.gradeEditor.SetActive(false);
+            SetStatus(isInvalid ? "已将答卷判为无效。" : "已撤回无效判定。");
+            StartCoroutine(LoadTeacherAttempts(exam));
+        });
+        reviewMutationPending = false;
     }
 
     private void ShowScoreChoices(TeacherExamDto exam, TeacherAttemptDto attemptItem, ReviewAnswerDto[] answers, ReviewAnswerDto answer)
@@ -520,6 +583,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             foreach (var view in uiRoot.Views)
             {
                 view.gradeEditor.SetActive(true);
+                view.gradePoints.gameObject.SetActive(true);
                 view.gradeHint.text = $"第 {answer.questionNumber} 题 · 人工批改（0–{answer.maxPoints} 分）";
                 view.gradePoints.SetTextWithoutNotify(answer.points.ToString(CultureInfo.InvariantCulture));
                 view.gradeFeedback.SetTextWithoutNotify(answer.feedback ?? "");
@@ -571,9 +635,13 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 .Append(string.IsNullOrWhiteSpace(answer.answerText) ? "未作答" : answer.answerText);
             if (answer.questionType == ProgramQuestion)
             {
-                detailText.Append("\n评测结果 ").Append(JudgeLabel(answer.judgeStatus));
-                if (answer.judgeStatus is not (null or "" or "Pending" or "SystemError"))
-                    detailText.Append(" · 自动得分 ").Append(answer.automaticPoints);
+                detailText.Append("\n").Append(ScoringModeLabel(answer.scoringMode));
+                if (answer.scoringMode != "Manual")
+                {
+                    detailText.Append(" · ").Append(JudgeLabel(answer.judgeStatus));
+                    if (answer.judgeStatus is not (null or "" or "Pending" or "SystemError"))
+                        detailText.Append(" · 自动得分 ").Append(answer.automaticPoints);
+                }
                 foreach (var item in answer.testResults ?? Array.Empty<CaseResultDto>())
                     detailText.Append("\n用例 ").Append(item.number).Append(" · ").Append(JudgeLabel(item.status)).Append(" · ").Append(item.points).Append(" 分");
             }
@@ -581,7 +649,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
                 detailText.Append("\n可接受答案 ").Append(string.Join(" / ", answer.acceptedAnswers));
             if (answer.manuallyGraded) detailText.Append("\n教师评分 ").Append(answer.points).Append(" 分");
             if (!string.IsNullOrWhiteSpace(answer.feedback)) detailText.Append("\n评语 ").Append(answer.feedback);
-            var scoreText = answer.judgeStatus == "Pending" || (answer.judgeStatus == "SystemError" && !answer.manuallyGraded)
+            var scoreText = answer.gradingPending
                 ? "待评分" : $"{answer.points}/{answer.maxPoints}";
             list.AddExpanded($"第 {answer.questionNumber:00} 题　{QuestionTypeName(answer.questionType)}　{scoreText}",
                 detailText.ToString(), edit == null ? null : "人工批改", edit);
@@ -869,7 +937,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         {
             v.gradeList.Clear();
             foreach (var grade in grades)
-                v.gradeList.Add(grade.examTitle, $"{grade.totalScore} 分", "查看答卷", () => StartCoroutine(LoadStudentReview(grade)));
+            {
+                if (grade.isInvalid) v.gradeList.Add(grade.examTitle, "答卷无效");
+                else v.gradeList.Add(grade.examTitle, $"{grade.totalScore} 分", "查看答卷", () => StartCoroutine(LoadStudentReview(grade)));
+            }
         }
     }
 
@@ -1095,19 +1166,21 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     [Serializable] private sealed class ExamCreateRequest { public string title; public long[] questionIds; public long[] studentIds; public long[] classIds; public int startDelayMinutes; public int durationMinutes; public long templateId; public string templatePreview; }
     [Serializable] private sealed class ExamInstructionsDto { public string title, instructions, startAt, endAt, serverNow; public int questionCount, totalPoints; public bool canStart; }
     [Serializable] private sealed class AnswerRequest { public long questionId; public int selectedOption; public long revision; public string answerText; }
-    [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; public bool gradingPending; }
+    [Serializable] private sealed class TeacherAttemptDto { public long id; public long examId; public string studentUsername; public string status; public int totalScore; public string submittedAt; public int answeredCount; public int questionCount; public bool gradingPending; public string invalidReason; public bool accessRevoked; }
+    [Serializable] private sealed class AttemptValidityRequest { public bool isInvalid; public string reason; }
     [Serializable] private sealed class GradeAnswerRequest { public int points; public string feedback; }
     [Serializable] private sealed class ReviewAnswerDto
     {
         public long questionId;
         public int questionNumber, selectedOption, correctOption, points, maxPoints;
-        public string stem, optionA, optionB, optionC, optionD, questionType, answerText, feedback, judgeStatus;
+        public string stem, optionA, optionB, optionC, optionD, questionType, answerText, feedback, judgeStatus, scoringMode;
+        public bool gradingPending, canGrade;
         public int automaticPoints;
         public CaseResultDto[] testResults;
         public string[] acceptedAnswers;
         public bool manuallyGraded;
     }
-    [Serializable] private sealed class GradeDto { public long attemptId; public string examTitle; public int totalScore; public string submittedAt; }
+    [Serializable] private sealed class GradeDto { public long attemptId; public string examTitle; public int totalScore; public string submittedAt; public bool isInvalid; }
     [Serializable] private sealed class ImportResult { public int imported; }
     [Serializable] private sealed class AttemptQuestionEnvelope { public AttemptQuestionDto[] items; }
     [Serializable] private sealed class ExamEnvelope { public ExamDto[] items; }

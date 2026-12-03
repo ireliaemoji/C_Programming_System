@@ -27,7 +27,7 @@ internal sealed class TeacherWorkspace
     }
 }
 
-[Serializable] internal sealed class QuestionDto { public long id; public string stem, questionType, visibility; public int points; public bool isPublished, canEdit; public ExamClientDemo.DefinitionDto definition; }
+[Serializable] internal sealed class QuestionDto { public long id; public string stem, questionType, visibility, practiceExplanation; public int points; public bool isPublished, canEdit; public ExamClientDemo.DefinitionDto definition; }
 [Serializable] internal sealed class ClassDto { public long id; public string name, school, joinCode; public int memberCount; }
 [Serializable] internal sealed class TeacherExamDto { public long id; public string title; public int questionCount; public int assignmentCount; public string endAt; public bool gradesPublished; public bool hasEnded; }
 [Serializable] internal sealed class QuestionEnvelope { public QuestionDto[] items; }

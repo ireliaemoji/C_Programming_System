@@ -12,7 +12,7 @@
 
 2026-12-02 验收分支增加教师成员分页筛选和管理员撤销误绑，API 首次启动应用迁移 010。见 [成员查询与撤销操作](docs/tasks/2026-12-01-school-identity-and-class.md#查看课程班成员与撤销误绑)。
 
-考试管理已在本地接入试卷模板、考前说明和考试事件时间线。API 首次启动应用迁移 011 和 012。详见 [考试管理实施方案](docs/tasks/2026-12-02-exam-management.md)。
+验收分支交付程序题三种评分模式、无效答卷及报表、游客练习与公开题包、单选题解析、账号练习历史同步和 Resend 适配。新版 API 初始化应用迁移 013、014。A 机已完成 API 回归和部分客户端验证，B 机按 [统一验收任务](docs/tasks/2026-11-30-B-combined-exam-acceptance.md#2026-12-03-交接)复验。
 
 第一阶段环境收尾已实施：A/B 使用固定的 MySQL 8.4.9 Docker 镜像、回环端口和各自 `.env` 私密配置；`tools/check-environment.ps1` 默认只读检查，`tools/start-local.ps1` 负责启动项目数据库和本机 API。A/B 的 Docker、API、持久化和 Unity 健康请求均已验证；B 机已验收独立空卷、环境检查、业务权限及 Unity 与真实 API 的考试收尾，见 [合并前验收](docs/validation/2026-11-28-B-merge-acceptance.md)。
 
@@ -82,6 +82,10 @@ B 机首次部署见 [2026-11-21 验收记录](docs/validation/2026-11-21-B-dce3
 Unity `SampleScene` 使用 PC 布局，`MobileScene` 使用手机布局。两端使用预先制作的页面与 Unity 内置 Text/InputField：教师可创建班级、维护成员、可选上传 CSV 或 `.xlsx` 题库并组卷，学生可查看考试、倒计时、自动保存、交卷和查看成绩。TextMeshPro Essentials 不再是运行前置条件。过期/未开始、跨班级和角色越权可用 `tools/test-business-boundaries.ps1` 复验。B 机已经实际启动 Unity 并通过断线、重启和交卷场景，见上述合并前验收。
 
 学生可从首页或导航进入自主练习。每组最多 5 道公开单选题，支持即时判题、订正、查看本组统计和复练错题。自主练习支持正确答案、解析和跨登录错题本。教师可从考试答卷页进入「成绩汇总」并导出 CSV。阶段交付与剩余需求见 [阶段收尾](docs/tasks/2026-11-30-phase-closeout.md)。
+
+PC 和手机登录页提供「游客练习」，可离线答五道内置单选题，也可联网下载公开单选题包。教师可在题库管理中为自己拥有的单选题编辑解析。累计记录与错题保存在本机。学校试点的验证码邮件通过服务端 Resend 配置启用。见 [游客练习与学校试点](docs/tasks/2026-12-03-guest-practice-and-school-pilot.md)。
+
+登录学生可从「自主练习 → 练习历史」查询本人逐次作答。迁移 014 启用后开始记录。已加载题目时遇到断网，客户端会先保存作答并在恢复连接后补传。见 [账号练习同步规则](docs/tasks/2026-12-03-guest-practice-and-school-pilot.md#账号练习同步规则)。
 
 UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。Unity 的 `CExam/Build/Windows` 和 `CExam/Build/Android` 菜单对应两套启动场景。A 机已有 Windows 构建证据，以及两套布局连接真实测试 API 的多项 PlayMode 记录。当前验收版本的 B 机回归、Android 构建和真机体验待验证。见 [平台构建记录](docs/validation/2026-11-30-A-ui-prefab-split.md)与[阶段收尾验证](docs/validation/2026-11-30-A-phase-closeout.md)。
 

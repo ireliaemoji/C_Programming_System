@@ -12,6 +12,7 @@ public sealed partial class ExamClientDemo
     private const string ProgramQuestion = "Program";
     private readonly List<ProgramTestDto> editorCases = new();
     private string editorQuestionType;
+    private string editorScoringMode;
     private long editorQuestionId;
     private int editorCaseIndex;
     private bool questionSaving;
@@ -29,7 +30,23 @@ public sealed partial class ExamClientDemo
         view.examAnswerText.onValueChanged.AddListener(value => ChangeTextAnswer(view, value));
         view.openQuestionEditor.onClick.AddListener(() => OpenQuestionEditor(null));
         view.chooseBlank.onClick.AddListener(() => ChangeQuestionEditorType(FillBlank));
-        view.chooseProgram.onClick.AddListener(() => ChangeQuestionEditorType(ProgramQuestion));
+        view.chooseProgram.onClick.AddListener(() =>
+        {
+            if (editorQuestionType != ProgramQuestion)
+            {
+                ChangeQuestionEditorType(ProgramQuestion);
+                return;
+            }
+            if (questionSaving) return;
+            CaptureTestCase();
+            editorScoringMode = editorScoringMode switch
+            {
+                "Automatic" => "Manual",
+                "Manual" => "Mixed",
+                _ => "Automatic"
+            };
+            RefreshQuestionEditor();
+        });
         view.previousCase.onClick.AddListener(() => MoveTestCase(-1));
         view.nextCase.onClick.AddListener(() => MoveTestCase(1));
         view.addCase.onClick.AddListener(() =>
@@ -55,6 +72,7 @@ public sealed partial class ExamClientDemo
     {
         editorQuestionId = question?.id ?? 0;
         editorQuestionType = question?.questionType ?? FillBlank;
+        editorScoringMode = question?.questionType == ProgramQuestion ? question.definition?.scoringMode : "Automatic";
         editorCases.Clear();
         if (question?.definition?.testCases is { } tests)
             editorCases.AddRange(tests.Select(test => new ProgramTestDto { input = test.input, expectedOutput = test.expectedOutput }));
@@ -65,7 +83,8 @@ public sealed partial class ExamClientDemo
             view.questionEditor.SetActive(true);
             view.questionEditStem.SetTextWithoutNotify(question?.stem ?? "");
             view.questionEditPoints.SetTextWithoutNotify((question?.points ?? 1).ToString(CultureInfo.InvariantCulture));
-            view.questionEditAnswers.SetTextWithoutNotify(string.Join("\n", question?.definition?.acceptedAnswers ?? Array.Empty<string>()));
+            view.questionEditAnswers.SetTextWithoutNotify(editorQuestionType == "SingleChoice" ? question?.practiceExplanation ?? ""
+                : string.Join("\n", question?.definition?.acceptedAnswers ?? Array.Empty<string>()));
         }
         RefreshQuestionEditor();
     }
@@ -98,14 +117,25 @@ public sealed partial class ExamClientDemo
     private void RefreshQuestionEditor()
     {
         var program = editorQuestionType == ProgramQuestion;
+        var explanation = editorQuestionType == "SingleChoice";
         var test = editorCases[editorCaseIndex];
         foreach (var view in uiRoot.Views)
         {
-            view.questionEditorTitle.text = (editorQuestionId == 0 ? "新建" : "编辑") + QuestionTypeName(editorQuestionType);
-            view.chooseProgram.interactable = !program;
+            view.questionEditorTitle.text = explanation ? $"编辑单选题 #{editorQuestionId} 的解析"
+                : (editorQuestionId == 0 ? "新建" : "编辑") + QuestionTypeName(editorQuestionType);
+            view.chooseProgram.gameObject.SetActive(!explanation);
+            view.chooseBlank.gameObject.SetActive(!explanation);
+            view.questionEditStem.transform.parent.gameObject.SetActive(!explanation);
+            view.questionEditPoints.transform.parent.gameObject.SetActive(!explanation);
+            view.questionEditAnswers.transform.parent.Find("Caption").GetComponent<Text>().text =
+                explanation ? "练习解析（最多 500 字）" : "可接受答案（每行一个）";
+            if (view.questionEditAnswers.placeholder is Text placeholder)
+                placeholder.text = explanation ? "留空可清除解析" : "每行一个答案";
+            view.chooseProgram.GetComponentInChildren<Text>(true).text = program ? ScoringModeLabel(editorScoringMode) + " ↻" : "程序设计题";
+            view.chooseProgram.interactable = true;
             view.chooseBlank.interactable = program;
             view.questionEditAnswers.transform.parent.gameObject.SetActive(!program);
-            view.programCaseEditor.SetActive(program);
+            view.programCaseEditor.SetActive(program && editorScoringMode != "Manual");
             view.caseCounter.text = $"用例 {editorCaseIndex + 1} / {editorCases.Count}";
             view.previousCase.interactable = editorCaseIndex > 0;
             view.nextCase.interactable = editorCaseIndex + 1 < editorCases.Count;
@@ -119,6 +149,25 @@ public sealed partial class ExamClientDemo
     private IEnumerator SaveTypedQuestion(UiLayoutView view)
     {
         if (questionSaving) yield break;
+        if (editorQuestionType == "SingleChoice")
+        {
+            var explanation = view.questionEditAnswers.text.Trim();
+            if (explanation.Length > 500)
+            {
+                SetStatus("解析最多 500 字。");
+                yield break;
+            }
+            questionSaving = true;
+            var body = JsonUtility.ToJson(new PracticeExplanationRequest { practiceExplanation = explanation });
+            yield return Send($"/api/teacher/questions/{editorQuestionId}/practice-explanation", body, "PATCH", token, _ =>
+            {
+                CloseQuestionEditor();
+                RefreshTeacherPage(UiPage.Questions);
+                SetStatus("练习解析已保存。");
+            });
+            questionSaving = false;
+            yield break;
+        }
         if (!int.TryParse(view.questionEditPoints.text, out var points) || points <= 0)
         {
             SetStatus("请输入正整数分值。");
@@ -133,7 +182,8 @@ public sealed partial class ExamClientDemo
         if (editorQuestionType == ProgramQuestion)
         {
             CaptureTestCase();
-            request.definition.testCases = editorCases.ToArray();
+            request.definition.scoringMode = editorScoringMode;
+            if (editorScoringMode != "Manual") request.definition.testCases = editorCases.ToArray();
         }
         else
         {
@@ -214,7 +264,16 @@ public sealed partial class ExamClientDemo
         "SystemError" => "评测系统错误", _ => "未作答"
     };
 
-    [Serializable] internal sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; }
+    private static string ScoringModeLabel(string mode) => mode switch
+    {
+        "Automatic" => "自动评分",
+        "Manual" => "人工评分",
+        "Mixed" => "混合评分",
+        _ => "旧版评测"
+    };
+
+    [Serializable] internal sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; public string scoringMode; }
     [Serializable] internal sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
+    [Serializable] private sealed class PracticeExplanationRequest { public string practiceExplanation; }
     [Serializable] private sealed class CaseResultDto { public int number, points; public string status; }
 }

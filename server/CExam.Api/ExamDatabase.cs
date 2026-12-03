@@ -234,6 +234,8 @@ public sealed class ExamDatabase
         await ApplyMigrationAsync(connection, 10, "010_school_identity_revocation.sql", ct);
         await ApplyMigrationAsync(connection, 11, "011_exam_templates.sql", ct);
         await ApplyMigrationAsync(connection, 12, "012_exam_events.sql", ct);
+        await ApplyMigrationAsync(connection, 13, "013_invalid_attempts.sql", ct);
+        await ApplyMigrationAsync(connection, 14, "014_practice_history.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -253,6 +255,7 @@ public sealed class ExamDatabase
             await EnsureColumnAsync(connection, "school_roster_history", "former_user_id", "BIGINT NULL", ct);
         }
         if (version == 11) await EnsureColumnAsync(connection, "exams", "instructions", "TEXT NULL", ct);
+        if (version == 13) await EnsureColumnAsync(connection, "exam_attempts", "invalid_reason", "VARCHAR(1000) NULL", ct);
         using var stream = typeof(ExamDatabase).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
             ?? throw new InvalidOperationException($"Database migration {version} is missing.");
         using var reader = new StreamReader(stream);

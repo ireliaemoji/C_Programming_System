@@ -1,32 +1,56 @@
 using System;
 using System.Collections;
+using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using PrimeTween;
 using UnityEngine;
+using UnityEngine.UI;
 
 public sealed partial class ExamClientDemo
 {
     private const int PracticeGroupSize = 5;
-    private enum PracticePhase { Loading, Unavailable, Selecting, Checking, RetryRequest, Incorrect, Correct, Finished, ReviewBook }
+    private enum PracticePhase { Loading, Unavailable, Selecting, Checking, RetryRequest, Incorrect, Correct, Finished, ReviewBook, History }
 
     private PracticeQuestion[] practicePool = Array.Empty<PracticeQuestion>();
     private PracticeQuestion[] reviewBook = Array.Empty<PracticeQuestion>();
     private string practiceExplanation;
     private bool showingReviewBook;
+    private bool showingPracticeHistory;
     private PracticeItem[] practiceGroup = Array.Empty<PracticeItem>();
     private int practiceOffset, practiceIndex, practiceSelection, practiceGeneration;
     private PracticePhase practicePhase = PracticePhase.Unavailable;
     private string practiceNotice;
     private AudioClip practiceSuccessClip;
+    private bool guestPractice;
+    private Button downloadPracticePack;
+    private bool downloadingPracticePack;
+    private PracticeQuestion[] downloadedPracticeQuestions = Array.Empty<PracticeQuestion>();
+    private string practicePackScope, practicePackPath;
+    private const string GuestRecordKey = "CExam.GuestPractice.v1";
+    private const string GuestRecordPrefix = "CExam.GuestPractice.Question.";
+
+    private static readonly PracticeQuestion[] GuestQuestions =
+    {
+        new() { id = 1, stem = "哪个声明是合法的 C 语言 main 函数声明？", optionA = "void main()", optionB = "int main(void)", optionC = "main()", optionD = "function main()", correctOption = 2, explanation = "int main(void) 表示不接收参数，并返回整数退出状态。" },
+        new() { id = 2, stem = "哪个标准库函数用于格式化输出？", optionA = "scanf", optionB = "printf", optionC = "malloc", optionD = "strlen", correctOption = 2, explanation = "printf 根据格式字符串向标准输出写入内容。" },
+        new() { id = 3, stem = "表达式 2 + 3 * 4 的结果是什么？", optionA = "20", optionB = "14", optionC = "24", optionD = "9", correctOption = 2, explanation = "乘法优先级高于加法，先算 3 × 4。" },
+        new() { id = 4, stem = "声明 int a[4] 后，最后一个元素的下标是？", optionA = "0", optionB = "1", optionC = "3", optionD = "4", correctOption = 3, explanation = "C 数组的下标从 0 开始，四个元素的下标为 0 到 3。" },
+        new() { id = 5, stem = "在 C 语言中，哪个运算符用于判断两个值是否相等？", optionA = "=", optionB = "!=", optionC = "<=", optionD = "==", correctOption = 4, explanation = "== 比较相等，= 执行赋值。" }
+    };
 
     private void BindPractice(UiPracticePage view)
     {
+        downloadPracticePack = view.review.transform.parent.Find("DownloadPracticePack").GetComponent<Button>();
+        downloadPracticePack.gameObject.SetActive(false);
+        downloadPracticePack.onClick.AddListener(() => StartCoroutine(guestPractice ? DownloadPracticePack() : LoadPracticeHistory()));
         for (var i = 0; i < view.options.Length; i++)
         {
             var option = i + 1;
             view.options[i].onClick.AddListener(() =>
             {
-                if (practicePhase != PracticePhase.Selecting && practicePhase != PracticePhase.RetryRequest) return;
+                if (practicePhase != PracticePhase.Selecting) return;
                 practiceSelection = option;
                 practicePhase = PracticePhase.Selecting;
                 practiceNotice = "";
@@ -36,20 +60,43 @@ public sealed partial class ExamClientDemo
         view.confirm.onClick.AddListener(() =>
         {
             if (practicePhase == PracticePhase.Unavailable)
-                StartCoroutine(showingReviewBook ? LoadReviewBook() : LoadPractice());
+                StartCoroutine(showingPracticeHistory ? LoadPracticeHistory(practiceHistoryBefore)
+                    : showingReviewBook ? LoadReviewBook() : LoadPractice());
             else
                 StartCoroutine(CheckPracticeAnswer());
         });
         view.review.onClick.AddListener(() =>
         {
-            if (showingReviewBook)
+            if (showingReviewBook || showingPracticeHistory)
                 StartCoroutine(LoadPractice());
             else
                 StartCoroutine(LoadReviewBook());
         });
         view.retry.onClick.AddListener(RetryPractice);
         view.next.onClick.AddListener(AdvancePractice);
-        view.home.onClick.AddListener(() => QueueUi(ShowStudentHome));
+        view.home.onClick.AddListener(() => QueueUi(() =>
+        {
+            if (guestPractice) ShowLogin();
+            else ShowStudentHome();
+        }));
+    }
+
+    private void OpenGuestPractice()
+    {
+        if (currentPage != UiPage.Login || accounts.Busy || !string.IsNullOrEmpty(token)) return;
+        guestPractice = true;
+        using var hash = SHA256.Create();
+        practicePackScope = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(baseUrl.TrimEnd('/')))).Replace("-", "");
+        practicePackPath = Path.Combine(Application.persistentDataPath, "PracticePacks", practicePackScope + ".json");
+        downloadedPracticeQuestions = ReadCachedPracticePack();
+        ShowPage(UiPage.Practice);
+        var layout = uiRoot.View;
+        layout.navigation.SetActive(false);
+        layout.avatar.gameObject.SetActive(false);
+        layout.title.text = "游客练习";
+        layout.userName.text = "游客";
+        SetStatus("练习记录保存在此设备。");
+        StartCoroutine(LoadPractice());
     }
 
     private void OpenPractice()
@@ -63,7 +110,15 @@ public sealed partial class ExamClientDemo
     private IEnumerator LoadPractice()
     {
         if (practicePhase == PracticePhase.Loading) yield break;
+        showingPracticeHistory = false;
         showingReviewBook = false;
+        if (guestPractice)
+        {
+            practicePool = GuestQuestions.Concat(downloadedPracticeQuestions).ToArray();
+            practiceOffset = 0;
+            StartNextPracticeGroup();
+            yield break;
+        }
         var generation = ++practiceGeneration;
         practicePhase = PracticePhase.Loading;
         practiceNotice = "正在加载公开练习题…";
@@ -97,7 +152,18 @@ public sealed partial class ExamClientDemo
     private IEnumerator LoadReviewBook()
     {
         if (practicePhase == PracticePhase.Loading || practicePhase == PracticePhase.Checking) yield break;
+        showingPracticeHistory = false;
         showingReviewBook = true;
+        if (guestPractice)
+        {
+            reviewBook = GuestQuestions.Concat(downloadedPracticeQuestions)
+                .Where(q => PlayerPrefs.HasKey(GuestQuestionKey(q)))
+                .Select(q => q.ForReview(PlayerPrefs.GetInt(GuestQuestionKey(q)) == 1)).ToArray();
+            practicePhase = PracticePhase.ReviewBook;
+            practiceNotice = "";
+            RenderPractice();
+            yield break;
+        }
         var generation = ++practiceGeneration;
         practicePhase = PracticePhase.Loading;
         practiceNotice = "正在加载错题本…";
@@ -152,49 +218,155 @@ public sealed partial class ExamClientDemo
     {
         if ((practicePhase != PracticePhase.Selecting && practicePhase != PracticePhase.RetryRequest) ||
             practiceSelection == 0) yield break;
-        var generation = practiceGeneration;
         var item = practiceGroup[practiceIndex];
+        if (guestPractice)
+        {
+            var question = item.question;
+            var correct = practiceSelection == question.correctOption;
+            var key = GuestQuestionKey(question);
+            if (!correct || PlayerPrefs.HasKey(key)) PlayerPrefs.SetInt(key, correct ? 1 : 0);
+            var record = LoadGuestRecord();
+            record.answered++;
+            if (correct) record.correct++;
+            PlayerPrefs.SetString(GuestRecordKey, JsonUtility.ToJson(record));
+            PlayerPrefs.Save();
+            ApplyPracticeAnswer(item, new PracticeAnswer
+            {
+                questionId = question.id, isCorrect = correct,
+                correctOption = question.correctOption, explanation = question.explanation
+            });
+            yield break;
+        }
+        if (item.pendingId == null)
+        {
+            var entry = new PendingPracticeAnswer
+            {
+                questionId = item.question.id, selectedOption = practiceSelection,
+                submissionId = Guid.NewGuid().ToString("D"), revision = item.question.revision
+            };
+            pendingPractice.Add(entry);
+            if (!SavePracticeSync())
+            {
+                pendingPractice.RemoveAt(pendingPractice.Count - 1);
+                practiceNotice = "无法保存待同步作答，请重试。";
+                RenderPractice();
+                yield break;
+            }
+            item.pendingId = entry.submissionId;
+        }
         practicePhase = PracticePhase.Checking;
         practiceNotice = "正在判题…";
         RenderPractice();
-        var request = new AnswerRequest { selectedOption = practiceSelection };
-        yield return Send($"/api/questions/{item.question.id}/answer", JsonUtility.ToJson(request), "POST", token, response =>
+        if (practiceSyncBusy)
+            ShowPracticeRetry();
+        else
+            yield return SyncPracticeAnswer();
+    }
+
+    private void ApplyPracticeAnswer(PracticeItem item, PracticeAnswer answer)
+    {
+        if (answer.correctOption >= 1 && answer.correctOption <= 4)
         {
-            if (generation != practiceGeneration) return;
-            var answer = JsonUtility.FromJson<PracticeAnswer>(response);
-            if (answer == null || answer.questionId != item.question.id)
+            var question = item.question;
+            var options = new[] { question.optionA, question.optionB, question.optionC, question.optionD };
+            practiceExplanation = $"正确答案  {(char)('A' + answer.correctOption - 1)}. {options[answer.correctOption - 1]}";
+            if (!string.IsNullOrWhiteSpace(answer.explanation)) practiceExplanation += "\n\n" + answer.explanation;
+        }
+        item.firstCorrect ??= answer.isCorrect;
+        item.correct = answer.isCorrect;
+        practicePhase = item.correct ? PracticePhase.Correct : PracticePhase.Incorrect;
+        practiceNotice = item.correct
+            ? (item.firstCorrect == true ? "答对了" : "订正成功")
+            : "这题可以再想想。";
+        RenderPractice();
+        if (item.correct) PlayPracticeFeedback();
+    }
+
+    private static GuestRecord LoadGuestRecord() =>
+        JsonUtility.FromJson<GuestRecord>(PlayerPrefs.GetString(GuestRecordKey, "{}")) ?? new GuestRecord();
+
+    private string GuestQuestionKey(PracticeQuestion question) => question.downloaded
+        ? $"CExam.GuestPractice.Pack.{practicePackScope}.{question.id}"
+        : GuestRecordPrefix + question.id;
+
+    private PracticeQuestion[] ReadCachedPracticePack()
+    {
+        try
+        {
+            if (File.Exists(practicePackPath) && ParsePracticePack(File.ReadAllText(practicePackPath)) is { } pack)
+                return pack.items;
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            Debug.LogWarning("无法读取离线练习题包。");
+        }
+        return Array.Empty<PracticeQuestion>();
+    }
+
+    private static PracticePack ParsePracticePack(string json)
+    {
+        PracticePack pack;
+        try { pack = JsonUtility.FromJson<PracticePack>(json); }
+        catch (ArgumentException) { return null; }
+        if (pack == null || pack.schemaVersion != 1 || pack.version == null || pack.version.Length != 64 ||
+            !pack.version.All(Uri.IsHexDigit) || pack.items == null) return null;
+        var ids = new System.Collections.Generic.HashSet<long>();
+        foreach (var question in pack.items)
+        {
+            if (question == null || question.id <= 0 || !ids.Add(question.id) ||
+                question.correctOption < 1 || question.correctOption > 4 || string.IsNullOrWhiteSpace(question.stem) ||
+                string.IsNullOrWhiteSpace(question.optionA) || string.IsNullOrWhiteSpace(question.optionB) ||
+                string.IsNullOrWhiteSpace(question.optionC) || string.IsNullOrWhiteSpace(question.optionD)) return null;
+            question.downloaded = true;
+        }
+        return pack;
+    }
+
+    private IEnumerator DownloadPracticePack()
+    {
+        if (!guestPractice || downloadingPracticePack) yield break;
+        downloadingPracticePack = true;
+        var generation = practiceGeneration;
+        downloadPracticePack.interactable = false;
+        SetStatus("正在下载公开题包…");
+        yield return Send("/api/practice-pack", null, "GET", null, json =>
+        {
+            if (!guestPractice || generation != practiceGeneration) return;
+            var pack = ParsePracticePack(json);
+            if (pack == null)
             {
-                ShowPracticeRetry();
+                SetStatus("题包格式无效，已保留原有练习题。");
                 return;
             }
-
-            if (answer.correctOption >= 1 && answer.correctOption <= 4)
+            try
             {
-                var question = item.question;
-                var options = new[] { question.optionA, question.optionB, question.optionC, question.optionD };
-                practiceExplanation = $"正确答案  {(char)('A' + answer.correctOption - 1)}. {options[answer.correctOption - 1]}";
-                if (!string.IsNullOrWhiteSpace(answer.explanation)) practiceExplanation += "\n\n" + answer.explanation;
+                Directory.CreateDirectory(Path.GetDirectoryName(practicePackPath));
+                var temporary = practicePackPath + ".tmp";
+                File.WriteAllText(temporary, json);
+                if (File.Exists(practicePackPath)) File.Replace(temporary, practicePackPath, null);
+                else File.Move(temporary, practicePackPath);
             }
-            item.firstCorrect ??= answer.isCorrect;
-            item.correct = answer.isCorrect;
-            practicePhase = item.correct ? PracticePhase.Correct : PracticePhase.Incorrect;
-            practiceNotice = item.correct
-                ? (item.firstCorrect == true ? "答对了" : "订正成功")
-                : "这题可以再想想。";
-            RenderPractice();
-            if (item.correct) PlayPracticeFeedback();
-        }, code =>
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                SetStatus("题包保存失败，已保留原有练习题。");
+                return;
+            }
+            downloadedPracticeQuestions = pack.items;
+            StartCoroutine(showingReviewBook ? LoadReviewBook() : LoadPractice());
+            SetStatus($"已更新题包，共 {pack.items.Length} 道下载题。");
+        }, _ =>
         {
-            if (generation != practiceGeneration || code == 401) return;
-            if (code == 404) ShowPracticeUnavailable("这道题已下架，请重新加载练习题。");
-            else ShowPracticeRetry();
+            if (guestPractice && generation == practiceGeneration)
+                SetStatus("题包下载失败，仍可使用本机练习题。");
         }, showError: false);
+        downloadingPracticePack = false;
+        downloadPracticePack.interactable = true;
     }
 
     private void ShowPracticeRetry()
     {
         practicePhase = PracticePhase.RetryRequest;
-        practiceNotice = "暂未收到判题结果，已保留所选答案。";
+        practiceNotice = "作答已保存在本机，联网后自动同步。";
         RenderPractice();
     }
 
@@ -206,13 +378,18 @@ public sealed partial class ExamClientDemo
             SelectPracticeAnswer();
         else if (practicePhase == PracticePhase.Finished)
         {
-            var missed = practiceGroup.Where(item => !item.correct).Select(item => item.question).ToArray();
+            var missed = practiceGroup.Where(item => item.firstCorrect.HasValue && !item.correct).Select(item => item.question).ToArray();
             if (missed.Length > 0) StartPracticeGroup(missed);
         }
     }
 
     private void AdvancePractice()
     {
+        if (practicePhase == PracticePhase.History)
+        {
+            if (practiceHistory?.nextBeforeId > 0) StartCoroutine(LoadPracticeHistory(practiceHistory.nextBeforeId));
+            return;
+        }
         if (practicePhase == PracticePhase.ReviewBook)
         {
             StartReviewGroup(false);
@@ -224,7 +401,7 @@ public sealed partial class ExamClientDemo
             else StartNextPracticeGroup();
             return;
         }
-        if (practicePhase != PracticePhase.Correct && practicePhase != PracticePhase.Incorrect) return;
+        if (practicePhase is not (PracticePhase.Correct or PracticePhase.Incorrect or PracticePhase.RetryRequest)) return;
         if (practiceIndex + 1 < practiceGroup.Length)
         {
             practiceIndex++;
@@ -247,23 +424,40 @@ public sealed partial class ExamClientDemo
     private void RenderPractice()
     {
         var view = uiRoot.View.practice;
+        downloadPracticePack.gameObject.SetActive(true);
+        downloadPracticePack.GetComponentInChildren<Text>().text = guestPractice ? "下载题包" : "练习历史";
+        downloadPracticePack.interactable = !downloadingPracticePack && practicePhase is not (PracticePhase.Loading or PracticePhase.Checking);
+        view.home.GetComponentInChildren<UnityEngine.UI.Text>().text = guestPractice ? "返回登录" : "返回首页";
         var finished = practicePhase == PracticePhase.Finished;
         var book = practicePhase == PracticePhase.ReviewBook;
-        var showingQuestion = practicePhase != PracticePhase.Loading && practicePhase != PracticePhase.Unavailable && !finished && !book;
-        var canSelect = practicePhase == PracticePhase.Selecting || practicePhase == PracticePhase.RetryRequest;
+        var history = practicePhase == PracticePhase.History;
+        var retrySync = practicePhase == PracticePhase.RetryRequest;
+        var showingQuestion = practicePhase is not (PracticePhase.Loading or PracticePhase.Unavailable) && !finished && !book && !history;
+        var canSelect = practicePhase == PracticePhase.Selecting;
         var answered = practicePhase == PracticePhase.Correct || practicePhase == PracticePhase.Incorrect;
         view.progress.text = showingQuestion ? $"第 {practiceIndex + 1} / {practiceGroup.Length} 题" : "";
+        if (!guestPractice && pendingPractice.Count > 0)
+            view.progress.text += $"{(showingQuestion ? " · " : "")}待同步 {pendingPractice.Count}";
         view.feedback.text = practiceNotice;
         view.feedback.color = practicePhase == PracticePhase.Correct ? new Color(.10f, .47f, .28f) : UiTheme.TextPrimary;
         view.feedback.gameObject.SetActive(showingQuestion && !string.IsNullOrEmpty(practiceNotice));
-        view.stem.text = showingQuestion ? practiceGroup[practiceIndex].question.stem
+        view.stem.text = history ? (practiceHistory?.items?.Length > 0 ? "练习历史" : "暂无练习历史")
+            : showingQuestion ? practiceGroup[practiceIndex].question.stem
             : finished ? DescribePracticeResult() : book
                 ? $"待复练 {reviewBook.Count(q => !q.corrected)} 题 · 已订正 {reviewBook.Count(q => q.corrected)} 题"
                 : practiceNotice;
+        if (book && guestPractice)
+        {
+            var record = LoadGuestRecord();
+            view.stem.text += $"\n本机累计作答 {record.answered} 次 · 答对 {record.correct} 次";
+        }
         view.review.interactable = practicePhase != PracticePhase.Loading && practicePhase != PracticePhase.Checking;
-        view.reviewLabel.text = showingReviewBook ? "普通练习" : "错题本";
-        var details = book ? string.Join("\n\n", reviewBook.Select(q => $"[{(q.corrected ? "已订正" : "待复练")}] {q.stem}"))
+        view.reviewLabel.text = showingReviewBook || showingPracticeHistory ? "普通练习" : "错题本";
+        var details = history ? string.Join("\n\n", (practiceHistory?.items ?? Array.Empty<PracticeHistoryEntry>()).Select(DescribePracticeHistory))
+            : book ? string.Join("\n\n", reviewBook.Select(q => $"[{(q.corrected ? "已订正" : "待复练")}] {q.stem}"))
             : answered ? practiceExplanation : "";
+        if ((history || finished) && !guestPractice && !string.IsNullOrEmpty(practiceSyncNotice))
+            details = practiceSyncNotice + "\n\n" + details;
         view.detailsScroll.gameObject.SetActive(!string.IsNullOrEmpty(details));
         view.details.text = details;
         view.detailsScroll.verticalNormalizedPosition = 1;
@@ -273,7 +467,7 @@ public sealed partial class ExamClientDemo
         {
             var button = view.options[i];
             var selected = i + 1 == practiceSelection;
-            button.gameObject.SetActive(showingQuestion && !answered);
+            button.gameObject.SetActive(showingQuestion && !answered && !retrySync);
             button.interactable = canSelect;
             if (!showingQuestion) continue;
             view.optionLabels[i].text = $"{(char)('A' + i)}. {labels[i]}";
@@ -282,14 +476,15 @@ public sealed partial class ExamClientDemo
         }
 
         var canLoad = practicePhase == PracticePhase.Unavailable;
-        view.confirm.gameObject.SetActive(canSelect || canLoad);
+        view.confirm.gameObject.SetActive(canSelect || canLoad || retrySync);
         view.confirm.interactable = canLoad || practiceSelection != 0;
-        view.confirmLabel.text = canLoad ? "重新加载" : practicePhase == PracticePhase.RetryRequest ? "重试判题" : "确认答案";
-        view.retry.gameObject.SetActive(practicePhase == PracticePhase.Incorrect || (finished && practiceGroup.Any(item => !item.correct)) ||
+        view.confirmLabel.text = canLoad ? "重新加载" : retrySync ? "立即同步" : "确认答案";
+        view.retry.gameObject.SetActive(practicePhase == PracticePhase.Incorrect || (finished && practiceGroup.Any(item => item.firstCorrect.HasValue && !item.correct)) ||
             (book && reviewBook.Any(question => question.corrected)));
         view.retryLabel.text = book ? "复练已订正" : finished ? "复练错题" : "再试一次";
-        view.next.gameObject.SetActive(answered || finished || (book && reviewBook.Any(question => !question.corrected)));
-        view.nextLabel.text = book ? "复练待复练" : finished ? (showingReviewBook ? "返回错题本" : "再练一组")
+        view.next.gameObject.SetActive(answered || retrySync || finished || (book && reviewBook.Any(question => !question.corrected))
+            || (history && practiceHistory?.nextBeforeId > 0));
+        view.nextLabel.text = history ? "更早记录" : book ? "复练待复练" : finished ? (showingReviewBook ? "返回错题本" : "再练一组")
             : practiceIndex + 1 < practiceGroup.Length ? "下一题" : "查看结果";
     }
 
@@ -297,12 +492,17 @@ public sealed partial class ExamClientDemo
     {
         var firstCorrect = practiceGroup.Count(item => item.firstCorrect == true);
         var corrected = practiceGroup.Count(item => item.firstCorrect == false && item.correct);
-        var missed = practiceGroup.Count(item => !item.correct);
-        return $"本组练习完成\n首次答对 {firstCorrect} / {practiceGroup.Length} 题\n已订正 {corrected} 题 · 待复练 {missed} 题";
+        var missed = practiceGroup.Count(item => item.firstCorrect.HasValue && !item.correct);
+        var pending = practiceGroup.Count(item => item.pendingId != null);
+        var summary = $"本组练习完成\n首次答对 {firstCorrect} / {practiceGroup.Length} 题\n已订正 {corrected} 题 · 待复练 {missed} 题";
+        return pending == 0 ? summary : $"{summary} · 待同步 {pending} 题";
     }
 
     private void LeavePractice()
     {
+        guestPractice = false;
+        showingPracticeHistory = false;
+        practiceHistory = null;
         practiceGeneration++;
         practicePool = Array.Empty<PracticeQuestion>();
         practiceGroup = Array.Empty<PracticeItem>();
@@ -324,8 +524,24 @@ public sealed partial class ExamClientDemo
         PlayFeedbackTone(practiceSuccessClip);
     }
 
-    [Serializable] private sealed class PracticeQuestion { public long id; public string stem, optionA, optionB, optionC, optionD; public bool corrected; }
+    [Serializable] private sealed class PracticeQuestion
+    {
+        public long id;
+        public string stem, optionA, optionB, optionC, optionD, explanation, revision;
+        public int correctOption;
+        public bool corrected;
+        [NonSerialized] public bool downloaded;
+
+        public PracticeQuestion ForReview(bool isCorrected)
+        {
+            var copy = (PracticeQuestion)MemberwiseClone();
+            copy.corrected = isCorrected;
+            return copy;
+        }
+    }
+    [Serializable] private sealed class PracticePack { public int schemaVersion; public string version; public PracticeQuestion[] items; }
+    [Serializable] private sealed class GuestRecord { public int answered, correct; }
     [Serializable] private sealed class PracticeEnvelope { public PracticeQuestion[] items; }
     [Serializable] private sealed class PracticeAnswer { public long questionId; public bool isCorrect; public int correctOption; public string explanation; }
-    private sealed class PracticeItem { public PracticeQuestion question; public bool? firstCorrect; public bool correct; }
+    private sealed class PracticeItem { public PracticeQuestion question; public bool? firstCorrect; public bool correct; public string pendingId; }
 }

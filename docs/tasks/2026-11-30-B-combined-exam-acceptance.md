@@ -56,3 +56,13 @@ int main(void) {
 另用 B 机隔离实例验证评测积压后重启 API，确认持久任务继续处理。记录 Docker 不可用时的系统错误和人工批改后开放结果。
 
 A 机已验证的条目见 [账户验收](../validation/2026-11-30-A-accounts.md)、[混合考试验收](../validation/2026-11-30-A-mixed-exam.md) 和 [答卷接管验收](../validation/2026-11-30-A-attempt-takeover.md)。
+
+## 2026-12-03 交接
+
+以分支上引入迁移 013、014 的提交作为本批验收版本，使用同一版 API 与 Unity。先分别启动空库和含原考试、练习记录的隔离旧库，检查已有记录和错题状态，并确认逐次历史从迁移后开始记录。
+
+1. API 复验程序题三种评分模式、无效答卷与报表、练习历史与补传。脚本入口为 `tools/test-program-scoring-modes.ps1`、`tools/test-attempt-validity.ps1`、`tools/test-practice-history.ps1` 和 `tools/test-phase-closeout.ps1`。均接收 `-BaseUrl`，无效答卷脚本还接收 `-FixtureContainer`。认证脚本集中执行触发 HTTP 429 时，待一分钟窗口重置后重试。
+2. 在 `SampleScene` 与 `MobileScene` 实际验证教师编辑解析、无效答卷判定与撤回、统一开放、学生回看及客户端导出 CSV。验收时确认无效状态、真实零分、撤销访问和统计口径。
+3. 游客下载题包后停止测试 API，重启客户端并离线作答。模拟损坏题包响应，确认原缓存可用。登录学生在练习中掉线并留下未确认记录，重启客户端，用同一账号补传，并以另一账号检查隔离。Android 出包与真机另记结果。
+
+试点邮件采用 [试点任务书](2026-12-03-guest-practice-and-school-pilot.md)。B 机本地验收继续使用合成验证码。
