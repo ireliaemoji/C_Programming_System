@@ -75,13 +75,15 @@ flowchart LR
 
 ## 当前交接与下一批建议
 
-2026-12-03 复核。本地分支 `codex/combined-exam-acceptance` 的 HEAD 为 `968958b`。模板、考前说明、考试事件及迁移 011、012 已有 A 机验证。程序题三种评分模式仍在本地工作区，已有 API、隔离 MySQL、Docker 实际评测和 Unity PC／手机布局 PlayMode 记录。最新交付的 B 机复验及 Android 真机验证待执行。见 [模板验证](../validation/2026-12-02-A-exam-templates.md)、[事件验证](../validation/2026-12-02-A-exam-events.md)和 [评分验证](../validation/2026-12-02-A-program-scoring.md)。
+2026-12-03 早期交付快照（仅保留历史范围）。本地分支 `codex/combined-exam-acceptance` 的 HEAD 为 `968958b`。模板、考前说明、考试事件及迁移 011、012 已有 A 机验证。程序题三种评分模式仍在本地工作区，已有 API、隔离 MySQL、Docker 实际评测和 Unity PC／手机布局 PlayMode 记录。最新交付的 B 机复验及 Android 真机验证待执行。见 [模板验证](../validation/2026-12-02-A-exam-templates.md)、[事件验证](../validation/2026-12-02-A-exam-events.md)和 [评分验证](../validation/2026-12-02-A-program-scoring.md)。
 
-1. **评分版本复验。** B 机统一使用引入迁移 013、014 的同一提交，以新版 Unity 和 API 复验。已有学校名单、权限撤销、断线续考及混合考试回归纳入 [B 机交接](2026-11-30-B-combined-exam-acceptance.md#2026-12-03-交接)。
+1. **评分版本复验。** B 机已在含迁移 015 的同一版本通过评分模式和相关 API 回归，Unity 仍待复验。已有学校名单、权限撤销、断线续考及混合考试回归纳入 [B 机交接](2026-11-30-B-combined-exam-acceptance.md#2026-12-03-交接)。
 2. **复验无效答卷与报表。** 本地已加入迁移 013、判定与撤回、成绩开放规则、报表及两套 Unity 布局的共用交互。A 机 API 回归和 Unity 批处理编译已通过。见 [A 机验证](../validation/2026-12-03-A-attempt-validity.md)。
 3. **验收并安排后续批次。** A 机覆盖新旧库、真实 API、PC／手机布局和导出，B 机按指定提交独立复验。Android 出包与真机、正式邮件、部署备份、题库学习扩展继续按 [阶段剩余需求](2026-11-30-phase-closeout.md#剩余需求)排期。
 
 ## 无效答卷首版工作包
+
+以下为迁移 013 的历史范围。迁移 015 的现行作废、更正、保留和参考率规则见 [治理任务书](2026-12-03-exam-governance.md)，B 机后端证据见 [统一验收记录](../validation/2026-12-04-B-4c18dec.md)。
 
 首版按以下规则实施，沿用整场开放成绩流程。教师端可查看当前判定原因。学生端在开放后显示「答卷无效」。
 

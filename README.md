@@ -6,9 +6,11 @@
 
 ## 当前状态
 
+2026-12-04，B 机检出验收分支 `4c18dec` 并完成后端回归。空库、旧库 014 → 015、评测和治理 API 通过；Unity 授权已在 12 月 5 日复验通过，PC 和手机场景的登录、练习、混合考试与草稿重试、成绩开放回看和 CSV 通过 PlayMode，Windows x64 已出包。Android 和其余现场交互待验。见 [B 机验收记录](docs/validation/2026-12-04-B-4c18dec.md#2026-12-05-unity-复验)。
+
 本地演示账号：学生 `student / student123`，教师 `teacher / teacher123`。教师账号由 API 首次访问业务接口时幂等创建，仅用于本地测试。
 
-2026-12-01 交付至验收分支 `codex/combined-exam-acceptance` 的范围包括账户、混合考试、练习与报表、学校身份和课程班管理，以及以 `86ca7a1` 为基线的名单迁移 009 与两端模块化。B 机统一验收待执行。见 [验收交接](docs/tasks/2026-12-01-school-identity-and-class.md#b-机交接)。
+2026-12-01 交付至验收分支 `codex/combined-exam-acceptance` 的范围包括账户、混合考试、练习与报表、学校身份和课程班管理，以及以 `86ca7a1` 为基线的名单迁移 009 与两端模块化。B 机后端验收已执行，客户端待复验。见 [验收交接](docs/tasks/2026-12-01-school-identity-and-class.md#b-机交接)。
 
 2026-12-02 验收分支增加教师成员分页筛选和管理员撤销误绑，API 首次启动应用迁移 010。见 [成员查询与撤销操作](docs/tasks/2026-12-01-school-identity-and-class.md#查看课程班成员与撤销误绑)。
 
