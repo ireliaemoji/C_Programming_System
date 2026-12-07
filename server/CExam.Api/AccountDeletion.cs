@@ -91,6 +91,7 @@ internal sealed class AccountDeletion(ExamGovernance store, IConfiguration confi
                 throw new InvalidOperationException("Managed classes and exams must be handed over before deleting an account.");
         }
 
+        await GradeExportRegister.NotifyAsync(connection, transaction, "Remove", requestId, null, user, ct);
         using var purge = Command(connection, transaction, """
             INSERT IGNORE INTO account_deletion_receipts(account_fingerprint,completed_at)
             SELECT UNHEX(SHA2(CONCAT(id,':',UNIX_TIMESTAMP(created_at),':',username),256)),UTC_TIMESTAMP(6)
@@ -103,6 +104,8 @@ internal sealed class AccountDeletion(ExamGovernance store, IConfiguration confi
             DELETE a FROM exam_answers a JOIN exam_attempts t ON t.id=a.attempt_id WHERE t.user_id=@user;
             DELETE FROM exam_attempts WHERE user_id=@user;
             DELETE FROM exam_assignments WHERE user_id=@user;
+            DELETE FROM grade_export_students WHERE user_id=@user;
+            DELETE FROM grade_export_recipients WHERE user_id=@user;
             DELETE FROM practice_history WHERE user_id=@user;
             DELETE FROM practice_favorites WHERE user_id=@user;
             DELETE FROM practice_review WHERE user_id=@user;

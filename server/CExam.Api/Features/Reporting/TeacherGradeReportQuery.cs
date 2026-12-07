@@ -108,6 +108,7 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=q.question_id
             LEFT JOIN exam_grade_overrides g ON g.attempt_id=t.id AND g.question_id=q.question_id
             WHERE e.id=@exam AND e.responsible_teacher_id=@teacher AND e.grades_published AND e.voided_at IS NULL
+              AND e.answers_expired_at IS NULL
             GROUP BY q.question_id, q.stem, q.points ORDER BY q.question_id
             """, connection);
         command.Parameters.AddWithValue("@teacher", teacherId);
@@ -125,6 +126,12 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
+        return await ReadAsync(connection, null, teacherId, examId, ct);
+    }
+
+    internal static async Task<TeacherGradeReport?> ReadAsync(MySqlConnection connection, MySqlTransaction? transaction,
+        long teacherId, long examId, CancellationToken ct)
+    {
         await using var command = new MySqlCommand($"""
             SELECT e.grades_published, COALESCE(e.end_at<=UTC_TIMESTAMP(),FALSE), u.username, t.status, COALESCE(t.published_score_override,t.total_score),
                    t.submitted_at, EXISTS ({AttemptScore.PendingGrading}), s.access_revoked_at IS NOT NULL,
@@ -135,7 +142,7 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
             LEFT JOIN exam_attempts t ON t.exam_id=e.id AND t.user_id=s.user_id
             WHERE e.id=@exam AND e.responsible_teacher_id=@teacher
             ORDER BY u.username
-            """, connection);
+            """, connection, transaction);
         command.Parameters.AddWithValue("@teacher", teacherId);
         command.Parameters.AddWithValue("@exam", examId);
 

@@ -27,6 +27,9 @@
     <EmbeddedResource Include="Database/019_exam_class_statistics.sql" />
     <EmbeddedResource Include="Database/020_program_rejudge.sql" />
     <EmbeddedResource Include="Database/021_practice_catalog.sql" />
+    <EmbeddedResource Include="Database/022_question_sharing.sql" />
+    <EmbeddedResource Include="Database/023_school_exam_retention.sql" />
+    <EmbeddedResource Include="Database/024_grade_export_register.sql" />
   </ItemGroup>
 
 </Project>

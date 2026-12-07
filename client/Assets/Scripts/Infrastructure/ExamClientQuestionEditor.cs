@@ -113,18 +113,18 @@ public sealed partial class ExamClientDemo
             view.questionEditStem.transform.parent.gameObject.SetActive(false);
             view.questionEditPoints.transform.parent.gameObject.SetActive(false);
             view.questionEditAnswers.transform.parent.gameObject.SetActive(true);
-            view.questionEditAnswers.transform.parent.Find("Caption").GetComponent<Text>().text = "三行依次填写知识点、难度 0–3、公开 / 私有";
-            if (view.questionEditAnswers.placeholder is Text placeholder) placeholder.text = "第三行留空可保留当前可见性";
-            var visibility = question.visibility == "PublicPractice" ? "公开" : question.visibility == "TeacherPrivate" ? "私有" : "";
-            view.questionEditAnswers.SetTextWithoutNotify($"{question.practiceTopic}\n{question.practiceDifficulty}\n{visibility}");
+            view.questionEditAnswers.transform.parent.Find("Caption").GetComponent<Text>().text = "各行依次填写知识点、难度 0–3、可见性、来源、模板";
+            if (view.questionEditAnswers.placeholder is Text placeholder) placeholder.text = "可见性填公开、私有或留空。模板可跨行。";
+            var visibility = question.sharedSchoolId > 0 ? "" : question.visibility == "PublicPractice" ? "公开" : "私有";
+            view.questionEditAnswers.SetTextWithoutNotify($"{question.practiceTopic}\n{question.practiceDifficulty}\n{visibility}\n{question.source}\n{question.template}");
         }
     }
 
     private IEnumerator SavePracticeMetadata(string input, long questionId)
     {
-        var parts = input.Split('\n');
+        var parts = input.Split(new[] { '\n' }, 5);
         var visibility = parts.Length > 2 ? parts[2].Trim() : "";
-        if (parts.Length is < 2 or > 3 || !int.TryParse(parts[1], out var difficulty) || difficulty is < 0 or > 3 ||
+        if (parts.Length < 2 || !int.TryParse(parts[1], out var difficulty) || difficulty is < 0 or > 3 ||
             visibility is not ("" or "公开" or "私有") || parts[0].Trim().Length > 64)
         {
             SetStatus("请填写知识点（最多 64 字）、难度（0 至 3）和可见性（公开、私有或留空）。");
@@ -134,6 +134,8 @@ public sealed partial class ExamClientDemo
         var request = new PracticeMetadataRequest
         {
             topic = parts[0].Trim(), difficulty = difficulty,
+            source = parts.Length > 3 ? parts[3].Trim() : "",
+            template = parts.Length > 4 ? parts[4].Trim() : "",
             visibility = visibility == "公开" ? "PublicPractice" : visibility == "私有" ? "TeacherPrivate" : ""
         };
         yield return Send($"/api/teacher/questions/{questionId}/practice-metadata", JsonUtility.ToJson(request), "PATCH", token, _ =>
@@ -305,7 +307,7 @@ public sealed partial class ExamClientDemo
                 view.questionNumbers.Add(label, "", index == examSession.QuestionIndex ? "当前" : "选择", () =>
                 {
                     if (submitting || view.submitDialog.activeInHierarchy) return;
-                    if (uiRoot.LayoutMode == UiLayoutMode.Mobile) view.CloseQuestionDrawer();
+                    view.CloseQuestionDrawer();
                     GoToQuestion(target);
                 });
             }
@@ -331,6 +333,6 @@ public sealed partial class ExamClientDemo
     [Serializable] internal sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; public string scoringMode; }
     [Serializable] internal sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
     [Serializable] private sealed class PracticeExplanationRequest { public string practiceExplanation; }
-    [Serializable] private sealed class PracticeMetadataRequest { public string topic, visibility; public int difficulty; }
+    [Serializable] private sealed class PracticeMetadataRequest { public string topic, visibility, source, template; public int difficulty; }
     [Serializable] private sealed class CaseResultDto { public int number, points; public string status; }
 }

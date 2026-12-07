@@ -12,6 +12,8 @@ public sealed partial class ExamClientDemo
 {
     private readonly List<PendingPracticeAnswer> pendingPractice = new();
     private string practiceSyncPath;
+    private long practiceAccountId;
+    private string classPackPath;
     private bool practiceSyncBusy;
     private float nextPracticeSync;
     private long practiceHistoryBefore;
@@ -24,6 +26,8 @@ public sealed partial class ExamClientDemo
         using var hash = SHA256.Create();
         var scope = Encoding.UTF8.GetBytes(baseUrl.TrimEnd('/') + "\n" + userId.ToString(CultureInfo.InvariantCulture));
         var key = BitConverter.ToString(hash.ComputeHash(scope)).Replace("-", "");
+        practiceAccountId = userId;
+        classPackPath = Path.Combine(Application.persistentDataPath, "PracticePacks", "class-" + key + ".json");
         practiceSyncPath = Path.Combine(Application.persistentDataPath, "PracticeSync", key + ".json");
         try
         {
@@ -31,7 +35,9 @@ public sealed partial class ExamClientDemo
             {
                 var queue = JsonUtility.FromJson<PracticeSyncQueue>(File.ReadAllText(practiceSyncPath));
                 if (queue?.items == null || queue.items.Any(item => item == null || item.questionId <= 0 ||
-                    item.selectedOption is < 1 or > 4 || !Guid.TryParseExact(item.submissionId, "D", out _)))
+                    (string.IsNullOrEmpty(item.answer) ? item.selectedOption is < 1 or > 4 :
+                        string.IsNullOrWhiteSpace(item.answer) || item.answer.Length > 16384) ||
+                    !Guid.TryParseExact(item.submissionId, "D", out _)))
                     throw new ArgumentException("Invalid practice queue.");
                 pendingPractice.AddRange(queue.items);
             }
@@ -69,6 +75,8 @@ public sealed partial class ExamClientDemo
     {
         pendingPractice.Clear();
         practiceSyncPath = null;
+        practiceAccountId = 0;
+        classPackPath = null;
         practiceSyncBusy = false;
         nextPracticeSync = 0;
         practiceSyncNotice = null;
@@ -91,14 +99,19 @@ public sealed partial class ExamClientDemo
         var session = token;
         PracticeAnswer answer = null;
         long status = 0;
-        yield return Send($"/api/questions/{head.questionId}/answer", JsonUtility.ToJson(head), "POST", session, json =>
+        var isText = !string.IsNullOrEmpty(head.answer);
+        var path = !isText ? $"/api/questions/{head.questionId}/answer" :
+            $"/api/practice-catalog/{head.questionId}/text-answer";
+        yield return Send(path, JsonUtility.ToJson(head), "POST", session, json =>
         {
             try { answer = JsonUtility.FromJson<PracticeAnswer>(json); }
             catch (ArgumentException) { }
-        }, code => status = code, showError: false);
+        }, code => status = code, showError: false, timeout: isText ? 240 : 5);
         if (session != token || sessionEnding) yield break;
 
-        var accepted = answer?.questionId == head.questionId && answer.correctOption is >= 1 and <= 4;
+        var accepted = !isText
+            ? answer?.questionId == head.questionId && answer.correctOption is >= 1 and <= 4
+            : answer?.questionType is FillBlank or ProgramQuestion;
         var rejected = status is 400 or 404 or 409;
         if (accepted || rejected)
         {
@@ -166,6 +179,8 @@ public sealed partial class ExamClientDemo
     private static string DescribePracticeHistory(PracticeHistoryEntry item)
     {
         var recorded = ParseDate(item.recordedAt)?.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        if (item.textResult is { } text)
+            return $"{recorded} · {QuestionTypeName(text.questionType)} · {(text.questionType == ProgramQuestion ? JudgeLabel(text.judgeStatus) : item.isCorrect ? "答对" : "答错")}\n{item.stem}";
         return $"{recorded} · {(item.isCorrect ? "答对" : "答错")} · 选 {(char)('A' + item.selectedOption - 1)} · 正确 {(char)('A' + item.correctOption - 1)}\n{item.stem}";
     }
 
@@ -173,7 +188,7 @@ public sealed partial class ExamClientDemo
     {
         public long questionId;
         public int selectedOption;
-        public string submissionId, revision;
+        public string submissionId, revision, answer;
     }
 
     [Serializable] private sealed class PracticeSyncQueue { public PendingPracticeAnswer[] items; }
@@ -183,5 +198,7 @@ public sealed partial class ExamClientDemo
         public string stem, recordedAt;
         public int selectedOption, correctOption;
         public bool isCorrect;
+        public PracticeHistoryTextResult textResult;
     }
+    [Serializable] private sealed class PracticeHistoryTextResult { public string questionType, judgeStatus; }
 }

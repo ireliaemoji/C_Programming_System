@@ -274,6 +274,7 @@ MonoBehaviour:
   m_EditorClassIdentifier:
   baseUrl: http://localhost:5000
   uiRoot: {fileID: 6549917868969190407}
+  alternateExamLayout: {fileID: 5707363755501557674, guid: e0d9d6910655b1d4eb89e85eb894d8f9, type: 3}
 --- !u!1001 &3366711144301008214
 PrefabInstance:
   m_ObjectHideFlags: 0

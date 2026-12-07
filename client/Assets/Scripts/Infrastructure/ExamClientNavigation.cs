@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using PrimeTween;
 using UnityEngine;
@@ -156,11 +157,15 @@ public sealed partial class ExamClientDemo
         questionFilter = QuestionFilter.All;
         reviewQuestions.Clear();
         examSession.QuestionIndex = 0;
-        var json = PlayerPrefs.GetString(examSession.Draft.NavigationKey, "");
-        if (string.IsNullOrEmpty(json) || examSession.Questions.Length == 0) return;
+        if (examSession.Questions.Length == 0) return;
         ExamNavigationState saved;
-        try { saved = JsonUtility.FromJson<ExamNavigationState>(json); }
-        catch (ArgumentException) { return; }
+        try
+        {
+            var json = examSession.Draft.ReadNavigation();
+            if (string.IsNullOrEmpty(json)) return;
+            saved = JsonUtility.FromJson<ExamNavigationState>(json);
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException) { return; }
         if (saved == null) return;
         var validIds = new HashSet<long>(examSession.Questions.Select(question => question.id));
         if (saved.reviewQuestionIds != null)
@@ -179,8 +184,11 @@ public sealed partial class ExamClientDemo
             lastQuestionId = examSession.Questions[examSession.QuestionIndex].id,
             reviewQuestionIds = reviewQuestions.ToArray()
         };
-        PlayerPrefs.SetString(examSession.Draft.NavigationKey, JsonUtility.ToJson(state));
-        PlayerPrefs.Save();
+        try { examSession.Draft.WriteNavigation(JsonUtility.ToJson(state)); }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            SetStatus("本机无法保存题号与复查标记。");
+        }
     }
 
     private void HandleExamInput()

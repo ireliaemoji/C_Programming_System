@@ -176,6 +176,11 @@ public sealed class UiLayoutView : MonoBehaviour
         publishDialog.SetActive(false);
         gradeEditor.SetActive(false);
         CloseQuestionDrawer();
-        questionDrawer.SetActive(name == "Desktop");
+        if (name == "Desktop")
+        {
+            openQuestionNumbers.gameObject.SetActive(page == UiPage.Exam);
+            closeQuestionNumbers.gameObject.SetActive(true);
+            ((RectTransform)openQuestionNumbers.transform).SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 400f);
+        }
     }
 }

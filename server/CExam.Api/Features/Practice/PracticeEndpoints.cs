@@ -4,7 +4,7 @@ internal static class PracticeEndpoints
 {
     private static readonly SemaphoreSlim PracticeJudge = new(1, 1);
     private sealed record FavoriteRequest(bool Favorite);
-    private sealed record TextAnswerRequest(string? Answer);
+    private sealed record TextAnswerRequest(string? Answer, Guid? SubmissionId);
 
     internal static void Map(RouteGroupBuilder api)
     {
@@ -17,6 +17,12 @@ internal static class PracticeEndpoints
         student.MapPut("/{id:long}/favorite", async (long id, FavoriteRequest request, ClaimsPrincipal user, PracticeStore store, CancellationToken ct) =>
             await store.SetFavoriteAsync(user.UserId(), id, request.Favorite, ct) ? Results.Ok() : Results.NotFound());
         student.MapPost("/{id:long}/text-answer", GradeTextAsync).RequireRateLimiting("practice-text");
+        student.MapGet("/class-pack", async (HttpContext http, ClaimsPrincipal user, PracticeStore store, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            var pack = await store.GetClassPackAsync(user.UserId(), ct);
+            return pack is null ? Results.NotFound() : Results.Ok(pack);
+        });
         api.MapGet("/practice-pack", async (int? schemaVersion, HttpContext http, PracticeStore store, CancellationToken ct) =>
         {
             http.Response.Headers.CacheControl = "no-store";
@@ -54,19 +60,30 @@ internal static class PracticeEndpoints
         });
     }
 
-    private static async Task<IResult> GradeTextAsync(long id, TextAnswerRequest request, PracticeStore store,
+    private static async Task<IResult> GradeTextAsync(long id, TextAnswerRequest request, ClaimsPrincipal user, PracticeStore store,
         DockerProgramJudge judge, IConfiguration configuration, CancellationToken ct)
     {
         var answer = request.Answer;
-        if (string.IsNullOrWhiteSpace(answer) || answer.Length > ExamQuestionTypes.MaxCodeCharacters)
+        if (string.IsNullOrWhiteSpace(answer) || answer.Length > ExamQuestionTypes.MaxCodeCharacters || request.SubmissionId == Guid.Empty)
             return Results.BadRequest(new { message = "请填写有效答案。" });
-        var question = await store.GetTextQuestionAsync(id, ct);
+        var studentId = user.UserId();
+        var submission = request.SubmissionId ?? Guid.NewGuid();
+        var prior = await store.TextReceiptAsync(studentId, id, submission, answer, null, null, ct);
+        if (prior.Conflict) return Results.Conflict();
+        if (prior.Result is not null) return Results.Ok(prior.Result);
+        var question = await store.GetTextQuestionAsync(studentId, id, ct);
         if (question is null) return Results.NotFound();
+        async Task<IResult> SaveAsync(TextPracticeResult result)
+        {
+            var saved = await store.TextReceiptAsync(studentId, id, submission, answer, question, result, ct);
+            if (saved.Conflict) return Results.Conflict();
+            return saved.Result is null ? Results.NotFound() : Results.Ok(saved.Result);
+        }
         if (question.QuestionType == ExamQuestionTypes.FillBlank)
         {
             if (answer.Length > ExamQuestionTypes.MaxBlankCharacters) return Results.BadRequest(new { message = "填空答案最多 500 字。" });
-            return Results.Ok(new { isCorrect = ExamQuestionTypes.MatchesBlank(question.Definition, answer),
-                acceptedAnswers = question.Definition.AcceptedAnswers, question.Explanation });
+            return await SaveAsync(new(ExamQuestionTypes.MatchesBlank(question.Definition, answer), question.QuestionType,
+                question.Explanation, question.Definition.AcceptedAnswers));
         }
         if (!configuration.GetValue<bool>("Judge:Enabled") || question.Definition.TestCases is not { Count: > 0 })
             return Results.Json(new { message = "程序练习评测暂不可用。" }, statusCode: 503);
@@ -79,8 +96,8 @@ internal static class PracticeEndpoints
             var result = await judge.EvaluateAsync(new ProgramJudgeJob(0, id, "", answer, question.Points, question.Definition), ct);
             if (result.Status == "SystemError")
                 return Results.Json(new { message = "程序练习评测暂不可用。" }, statusCode: 503);
-            return Results.Ok(new { isCorrect = result.Status == "Accepted", judgeStatus = result.Status,
-                testResults = result.Cases, question.Explanation });
+            return await SaveAsync(new(result.Status == "Accepted", question.QuestionType, question.Explanation,
+                JudgeStatus: result.Status, TestResults: result.Cases));
         }
         finally { PracticeJudge.Release(); }
     }

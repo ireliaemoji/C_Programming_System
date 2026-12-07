@@ -107,7 +107,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         var canChange = await LockGradeReleaseAsync(connection, transaction, teacherId, examId, cancellationToken);
         if (canChange is null) return null;
         await using var update = new MySqlCommand($"""
-            UPDATE exams SET grades_published=TRUE,
+            UPDATE exams SET grades_published=TRUE,grades_published_at=UTC_TIMESTAMP(6),
                 attendance_assigned=(SELECT COUNT(*) FROM exam_assignments s WHERE s.exam_id=@exam AND s.access_revoked_at IS NULL),
                 attendance_submitted=(SELECT COUNT(*) FROM exam_attempts t JOIN exam_assignments s
                     ON s.exam_id=t.exam_id AND s.user_id=t.user_id
@@ -151,7 +151,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
             JOIN exam_questions eq ON eq.exam_id=t.exam_id
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id
             LEFT JOIN exam_grade_overrides g ON g.attempt_id=t.id AND g.question_id=eq.question_id
-            WHERE t.id=@attempt AND t.status='Submitted'
+            WHERE t.id=@attempt AND t.status='Submitted' AND e.answers_expired_at IS NULL
               AND ((@teacher AND e.responsible_teacher_id=@user)
                    OR (NOT @teacher AND t.user_id=@user AND ea.access_revoked_at IS NULL AND t.invalid_reason IS NULL
                        AND e.grades_published AND e.voided_at IS NULL AND e.end_at <= UTC_TIMESTAMP()))

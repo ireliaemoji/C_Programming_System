@@ -1,11 +1,12 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using MySqlConnector;
 
 internal sealed class PracticeStore(string connectionString, ExamDatabase database)
 {
     private const string PublicSingleChoice = "is_published=TRUE AND visibility='PublicPractice' AND question_type='SingleChoice'";
-    private const string Available = "q.is_published=TRUE AND q.visibility='PublicPractice'";
+    private const string Available = QuestionSharing.StudentCanPractice;
 
     internal async Task<IReadOnlyList<CatalogQuestion>> GetCatalogAsync(long user, CancellationToken ct)
     {
@@ -52,20 +53,61 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
         return !favorite || affected > 0;
     }
 
-    internal async Task<TextPracticeQuestion?> GetTextQuestionAsync(long question, CancellationToken ct)
+    internal async Task<TextPracticeQuestion?> GetTextQuestionAsync(long user, long question, CancellationToken ct)
     {
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         using var command = new MySqlCommand($"""
-            SELECT q.question_type,q.definition,q.practice_explanation,q.points
+            SELECT q.question_type,q.definition,q.practice_explanation,q.points,q.stem
             FROM questions q WHERE q.id=@question AND {Available} AND q.question_type IN ('FillBlank','Program')
             """, connection);
         command.Parameters.AddWithValue("@question", question);
+        command.Parameters.AddWithValue("@user", user);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         var definition = ExamDbValues.ReadJson<QuestionDefinition>(reader, 1);
-        return definition is null ? null : new(reader.GetString(0), definition, ExamDbValues.NullableText(reader, 2), reader.GetInt32(3));
+        return definition is null ? null : new(reader.GetString(0), definition, ExamDbValues.NullableText(reader, 2), reader.GetInt32(3), reader.GetString(4));
+    }
+
+    internal async Task<TextPracticeSave> TextReceiptAsync(long user, long question, Guid submission, string answer,
+        TextPracticeQuestion? source, TextPracticeResult? result, CancellationToken ct)
+    {
+        await database.EnsureReadyAsync(ct);
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        using var account = new MySqlCommand("SELECT id FROM app_users WHERE id=@user AND disabled_at IS NULL FOR UPDATE", connection, transaction);
+        account.Parameters.AddWithValue("@user", user);
+        if (await account.ExecuteScalarAsync(ct) is null) return new(null);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(answer)));
+        using var prior = new MySqlCommand("""
+            SELECT question_id,text_answer_hash,text_result FROM practice_history
+            WHERE user_id=@user AND submission_id=@submission
+            """, connection, transaction);
+        prior.Parameters.AddWithValue("@user", user);
+        prior.Parameters.AddWithValue("@submission", submission.ToString("N"));
+        await using (var row = await prior.ExecuteReaderAsync(ct))
+            if (await row.ReadAsync(ct))
+            {
+                var same = row.GetInt64(0) == question && ExamDbValues.NullableText(row, 1) == hash;
+                return same ? new(ExamDbValues.ReadJson<TextPracticeResult>(row, 2)) : new(null, true);
+            }
+        if (source is null || result is null) return new(null);
+        using var write = new MySqlCommand($"""
+            INSERT INTO practice_history(user_id,submission_id,question_id,stem,selected_option,correct_option,recorded_at,text_answer_hash,text_result)
+            SELECT @user,@submission,q.id,@stem,0,0,UTC_TIMESTAMP(6),@hash,@result
+            FROM questions q WHERE q.id=@question AND {Available}
+            """, connection, transaction);
+        write.Parameters.AddWithValue("@user", user);
+        write.Parameters.AddWithValue("@submission", submission.ToString("N"));
+        write.Parameters.AddWithValue("@question", question);
+        write.Parameters.AddWithValue("@stem", source.Stem);
+        write.Parameters.AddWithValue("@hash", hash);
+        write.Parameters.AddWithValue("@result", ExamQuestionTypes.Serialize(result));
+        if (await write.ExecuteNonQueryAsync(ct) != 1) return new(null);
+        await transaction.CommitAsync(ct);
+        return new(result);
     }
 
     public async Task<OfflinePracticePack> GetOfflinePackAsync(CancellationToken ct)
@@ -108,6 +150,41 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
             reader.GetString(stemIndex + 3), reader.GetString(stemIndex + 4)
         })));
 
+    internal async Task<VerifiedPracticePack?> GetClassPackAsync(long user, CancellationToken ct)
+    {
+        await database.EnsureReadyAsync(ct);
+        await using var connection = new MySqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        using var command = new MySqlCommand("""
+            SELECT q.id,q.stem,q.option_a,q.option_b,q.option_c,q.option_d,q.correct_option,q.practice_explanation,
+                   c.id,UNIX_TIMESTAMP(UTC_TIMESTAMP()+INTERVAL 7 DAY)
+            FROM question_shares qs
+            JOIN classes c ON c.id=qs.class_id AND c.school_id=qs.school_id AND c.is_open
+            JOIN class_members cm ON cm.class_id=c.id AND cm.user_id=@user
+            JOIN school_students ss ON ss.school_id=qs.school_id AND ss.user_id=cm.user_id
+            JOIN questions q ON q.id=qs.question_id AND q.is_published AND q.question_type='SingleChoice'
+            WHERE qs.student_practice AND qs.offline_download AND q.correct_option BETWEEN 1 AND 4
+            ORDER BY c.id,q.id
+            """, connection);
+        command.Parameters.AddWithValue("@user", user);
+        var items = new List<OfflinePracticeQuestion>();
+        long classId = 0;
+        long expiresAtUnix = 0;
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            classId = reader.GetInt64(8);
+            expiresAtUnix = reader.GetInt64(9);
+            items.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+                reader.GetString(4), reader.GetString(5), reader.GetInt32(6), ExamDbValues.NullableText(reader, 7)));
+        }
+        if (items.Count == 0) return null;
+        var version = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { classId, items }, JsonSerializerOptions.Web)));
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new { userId = user, classId, expiresAtUnix, items }, JsonSerializerOptions.Web);
+        var hash = Convert.ToHexString(SHA256.HashData(payload));
+        return new VerifiedPracticePack(3, $"class-{classId}", version, payload.Length, hash, Convert.ToBase64String(payload));
+    }
+
     public async Task<PracticeAnswerSave> SaveAnswerAsync(long userId, long questionId, PracticeAnswerRequest request, CancellationToken cancellationToken)
     {
         await database.EnsureReadyAsync(cancellationToken);
@@ -140,10 +217,11 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
 
         await using var command = new MySqlCommand($"""
             SELECT correct_option, practice_explanation, stem, option_a, option_b, option_c, option_d
-            FROM questions WHERE id=@id AND {PublicSingleChoice}
-            FOR SHARE
+            FROM questions q WHERE q.id=@id AND q.question_type='SingleChoice' AND {Available}
+            FOR SHARE OF q
             """, connection, transaction);
         command.Parameters.AddWithValue("@id", questionId);
+        command.Parameters.AddWithValue("@user", userId);
         int correct;
         string stem;
         string? explanation;
@@ -197,7 +275,7 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         using var command = new MySqlCommand("""
-            SELECT id,question_id,stem,selected_option,correct_option,recorded_at
+            SELECT id,question_id,stem,selected_option,correct_option,recorded_at,text_result
             FROM practice_history WHERE user_id=@user AND (@before IS NULL OR id<@before)
             ORDER BY id DESC LIMIT @limit
             """, connection);
@@ -207,7 +285,9 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
             records.Add(new PracticeHistoryEntry(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2),
-                reader.GetInt32(3), reader.GetInt32(4), DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc)));
+                reader.GetInt32(3), reader.GetInt32(4), DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
+                ExamDbValues.ReadJson<TextPracticeResult>(reader, 6) is { } text
+                    ? text with { AcceptedAnswers = null, TestResults = null, Explanation = null } : null));
         var hasMore = records.Count > pageSize;
         if (hasMore) records.RemoveAt(pageSize);
         return new(records, hasMore ? records[^1].Id : null);
@@ -219,10 +299,10 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
         var result = new List<PracticeReviewQuestion>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        await using var command = new MySqlCommand("""
+        await using var command = new MySqlCommand($"""
             SELECT q.id, q.stem, q.option_a, q.option_b, q.option_c, q.option_d, r.corrected_at IS NOT NULL
             FROM practice_review r JOIN questions q ON q.id=r.question_id
-            WHERE r.user_id=@user AND q.is_published=TRUE AND q.visibility='PublicPractice' AND q.question_type='SingleChoice'
+            WHERE r.user_id=@user AND {Available} AND q.question_type='SingleChoice'
             ORDER BY r.corrected_at IS NOT NULL, r.updated_at DESC, q.id
             """, connection);
         command.Parameters.AddWithValue("@user", userId);
@@ -250,4 +330,4 @@ internal sealed record VerifiedPracticePack(int SchemaVersion, string PackId, st
     string ContentHash, string Payload);
 internal sealed record CatalogQuestion(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD,
     string QuestionType, string? Topic, int Difficulty, bool Favorite, string? Revision);
-internal sealed record TextPracticeQuestion(string QuestionType, QuestionDefinition Definition, string? Explanation, int Points);
+internal sealed record TextPracticeQuestion(string QuestionType, QuestionDefinition Definition, string? Explanation, int Points, string Stem);

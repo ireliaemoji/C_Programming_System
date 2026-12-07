@@ -16,12 +16,14 @@ internal static class ClassesEndpoints
             return Results.Ok(await store.GetTeacherClassesAsync(user.UserId(), cancellationToken));
         });
 
-        teacher.MapGet("/classes/{id:long}/members", async (long id, int? page, string? query, ClaimsPrincipal user, TeacherClassStore store, CancellationToken cancellationToken) =>
+        teacher.MapGet("/classes/{id:long}/members", async (long id, int? page, string? query, long? examId, string? status, ClaimsPrincipal user, TeacherClassStore store, CancellationToken cancellationToken) =>
         {
             query = query?.Trim() ?? "";
             if (page is < 1 || query.Length > 120)
                 return Results.BadRequest(new { message = "页码必须为正数，搜索条件最多 120 字。" });
-            var members = await store.GetMembersAsync(user.UserId(), id, page ?? 1, query, cancellationToken);
+            if (examId is <= 0 || status is not (null or "NotStarted" or "InProgress" or "Submitted" or "Absent" or "NotAssigned") ||
+                (status != null && examId == null)) return Results.BadRequest();
+            var members = await store.GetMembersAsync(user.UserId(), id, page ?? 1, query, examId, status, cancellationToken);
             return members is null ? Results.NotFound() : Results.Ok(members);
         });
 

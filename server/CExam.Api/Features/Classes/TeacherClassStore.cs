@@ -32,44 +32,66 @@ internal sealed class TeacherClassStore(string connectionString, ExamDatabase da
         return result;
     }
 
-    public async Task<MemberPage?> GetMembersAsync(long teacherId, long classId, int page, string query, CancellationToken ct)
+    public async Task<MemberPage?> GetMembersAsync(long teacherId, long classId, int page, string query, long? examId, string? status, CancellationToken ct)
     {
         const int pageSize = 20;
         await database.EnsureReadyAsync(ct);
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new MySqlCommand("""
-            SELECT id FROM classes WHERE id=@class AND teacher_id=@teacher;
-            SELECT u.username, r.student_number, r.student_name, r.administrative_class
+            SELECT id FROM classes WHERE id=@class AND teacher_id=@teacher AND (@exam IS NULL OR EXISTS (
+                SELECT 1 FROM exam_class_targets x JOIN exams e ON e.id=x.exam_id
+                WHERE x.class_id=@class AND e.id=@exam AND e.responsible_teacher_id=@teacher AND e.voided_at IS NULL
+            ));
+            SELECT e.id,e.title FROM exam_class_targets x JOIN exams e ON e.id=x.exam_id
+            JOIN classes c ON c.id=x.class_id AND c.teacher_id=@teacher
+            WHERE x.class_id=@class AND e.responsible_teacher_id=@teacher AND e.voided_at IS NULL ORDER BY e.id DESC;
+            SELECT username,student_number,student_name,administrative_class,exam_status FROM (
+            SELECT u.id,u.username, r.student_number, r.student_name, r.administrative_class,
+                CASE WHEN e.id IS NULL THEN NULL
+                     WHEN ea.user_id IS NULL OR ea.access_revoked_at IS NOT NULL THEN 'NotAssigned'
+                     WHEN t.status='Submitted' THEN 'Submitted'
+                     WHEN t.status='InProgress' THEN 'InProgress'
+                     WHEN e.end_at<=UTC_TIMESTAMP() THEN 'Absent' ELSE 'NotStarted' END AS exam_status
             FROM classes c
             JOIN class_members m ON m.class_id=c.id
             JOIN app_users u ON u.id=m.user_id
             LEFT JOIN school_students r ON r.school_id=c.school_id AND r.user_id=u.id
+            LEFT JOIN exams e ON e.id=@exam AND e.responsible_teacher_id=@teacher AND e.voided_at IS NULL
+            LEFT JOIN exam_assignments ea ON ea.exam_id=e.id AND ea.user_id=u.id
+            LEFT JOIN exam_attempts t ON t.exam_id=ea.exam_id AND t.user_id=ea.user_id
             WHERE c.id=@class AND c.teacher_id=@teacher
               AND (@query='' OR LOCATE(@query,r.student_number)>0
                 OR LOCATE(@query,r.student_name)>0 OR LOCATE(@query,r.administrative_class)>0
                 OR (c.school_id IS NULL AND LOCATE(@query,u.username)>0))
-            ORDER BY r.student_number, u.id LIMIT @limit OFFSET @offset;
+            ) members WHERE @status IS NULL OR exam_status=@status
+            ORDER BY student_number,id LIMIT @limit OFFSET @offset;
             """, connection);
         command.Parameters.AddWithValue("@class", classId);
         command.Parameters.AddWithValue("@teacher", teacherId);
         command.Parameters.AddWithValue("@query", query);
+        command.Parameters.AddWithValue("@exam", examId);
+        command.Parameters.AddWithValue("@status", status);
         command.Parameters.AddWithValue("@limit", pageSize + 1);
         command.Parameters.AddWithValue("@offset", (page - 1L) * pageSize);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         await reader.NextResultAsync(ct);
+        var exams = new List<MemberExam>();
+        while (await reader.ReadAsync(ct)) exams.Add(new(reader.GetInt64(0), reader.GetString(1)));
+        await reader.NextResultAsync(ct);
         var items = new List<MemberRow>();
         while (await reader.ReadAsync(ct))
             items.Add(new MemberRow(reader.GetString(0), ExamDbValues.NullableText(reader, 1),
-                ExamDbValues.NullableText(reader, 2), ExamDbValues.NullableText(reader, 3)));
+                ExamDbValues.NullableText(reader, 2), ExamDbValues.NullableText(reader, 3), ExamDbValues.NullableText(reader, 4)));
         var hasNext = items.Count > pageSize;
         if (hasNext) items.RemoveAt(pageSize);
-        return new MemberPage(page, hasNext, items);
+        return new MemberPage(page, hasNext, items, exams);
     }
 
-    internal sealed record MemberRow(string Username, string? StudentNumber, string? StudentName, string? AdministrativeClass);
-    internal sealed record MemberPage(int Page, bool HasNext, IReadOnlyList<MemberRow> Items);
+    internal sealed record MemberRow(string Username, string? StudentNumber, string? StudentName, string? AdministrativeClass, string? ExamStatus);
+    internal sealed record MemberExam(long Id, string Title);
+    internal sealed record MemberPage(int Page, bool HasNext, IReadOnlyList<MemberRow> Items, IReadOnlyList<MemberExam> Exams);
 
     public async Task<int> AddClassMembersAsync(long teacherId, long classId, IReadOnlyList<string> usernames, CancellationToken cancellationToken)
     {

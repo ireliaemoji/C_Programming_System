@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using UnityEngine;
+using UnityEngine.Networking;
 
 public sealed partial class ExamClientDemo
 {
@@ -165,7 +166,7 @@ public sealed partial class ExamClientDemo
         list.AddExpanded("单场考试汇总",
             report.isVoided ? "考试已作废\n参考率 —" :
             $"原分配 {report.originalAssignedCount} 人 · 应考 {report.assignedCount} 人 · 已交 {report.submittedCount} 人\n有效答卷 {report.validSubmittedCount} 人 · 无效 {report.invalidCount} 人 · 待评分 {report.pendingCount} 人 · 访问已撤销 {report.revokedCount} 人\n已发布 {report.publishedCount} 人 · 平均分 {average} · 参考率 {(report.assignedCount == 0 ? "—" : report.attendanceRate.ToString("0.##", CultureInfo.InvariantCulture) + "%")}{(report.attendanceFinal ? "" : "（暂计）")}",
-            "导出 CSV", () => StartCoroutine(ExportTeacherGradeReport(exam.id)));
+            "导出 CSV", () => ShowGradeExportForm(exam.id));
         foreach (var row in report.rows ?? Array.Empty<TeacherGradeRowDto>())
         {
             var details = row.status;
@@ -176,18 +177,43 @@ public sealed partial class ExamClientDemo
         if (report.assignedCount == 0) list.Add("暂无应考学生", "");
     }
 
-    private IEnumerator ExportTeacherGradeReport(long examId)
+    private void ShowGradeExportForm(long examId)
+    {
+        var view = uiRoot.View;
+        view.gradePoints.gameObject.SetActive(false);
+        view.gradeHint.text = "填写同校接收方账号，每行一个。留空时登记自己。";
+        view.gradeFeedback.SetTextWithoutNotify("");
+        view.saveGrade.onClick.RemoveAllListeners();
+        view.closeGradeEditor.onClick.RemoveAllListeners();
+        view.saveGrade.onClick.AddListener(() => StartCoroutine(ExportTeacherGradeReport(examId, view)));
+        view.closeGradeEditor.onClick.AddListener(() => view.gradeEditor.SetActive(false));
+        view.gradeEditor.SetActive(true);
+    }
+
+    private IEnumerator ExportTeacherGradeReport(long examId, UiLayoutView view)
     {
         if (exportingGradeReport) yield break;
         exportingGradeReport = true;
-        yield return Send($"/api/teacher/exams/{examId}/grade-report.csv", null, "GET", token, response =>
+        var recipients = view.gradeFeedback.text.Split(new[] { '\r', '\n', ',' }, StringSplitOptions.RemoveEmptyEntries);
+        var version = pageVersion;
+        var payload = JsonUtility.ToJson(new GradeExportRequest { recipients = recipients });
+        using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + $"/api/teacher/exams/{examId}/grade-report.csv", "POST");
+        request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(payload));
+        request.downloadHandler = new DownloadHandlerBuffer();
+        request.SetRequestHeader("Content-Type", "application/json");
+        yield return SendRequest(request, token, response =>
         {
             try
             {
                 var folder = Path.Combine(Application.persistentDataPath, "Exports");
                 Directory.CreateDirectory(folder);
-                var file = Path.Combine(folder, $"exam-{examId}-grades-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.csv");
+                var name = request.GetResponseHeader("X-Grade-Export-File");
+                if (string.IsNullOrEmpty(name) || name != Path.GetFileName(name) ||
+                    !name.StartsWith($"exam-{examId}-grades-", StringComparison.Ordinal) || !name.EndsWith(".csv", StringComparison.Ordinal))
+                    throw new IOException("无法读取导出文件名。");
+                var file = Path.Combine(folder, name);
                 File.WriteAllText(file, response.TrimStart('\uFEFF'), new UTF8Encoding(true));
+                if (version == pageVersion) view.gradeEditor.SetActive(false);
                 SetStatus("已导出至 " + file);
                 if (!Application.isBatchMode && (Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor))
                     Application.OpenURL(new Uri(folder).AbsoluteUri);
@@ -196,6 +222,49 @@ public sealed partial class ExamClientDemo
             catch (UnauthorizedAccessException exception) { SetStatus("CSV 导出失败：" + exception.Message); }
         });
         exportingGradeReport = false;
+    }
+
+    private IEnumerator LoadGradeExportNotices()
+    {
+        var version = pageVersion;
+        yield return Send("/api/grade-export-notices", null, "GET", token, response =>
+        {
+            if (version != pageVersion || currentPage != UiPage.Exams) return;
+            var notices = JsonUtility.FromJson<GradeExportNoticeEnvelope>(WrapItems(response))?.items ?? Array.Empty<GradeExportNotice>();
+            var list = uiRoot.View.teacherExamList;
+            list.Clear();
+            list.Add("成绩导出通知", "", "返回", RenderTeacherExams);
+            foreach (var notice in notices)
+            {
+                var message = notice.action switch
+                {
+                    "Remove" => "账号已删除，请清理此副本。",
+                    "Expire" => "成绩保留期已满，请清理此副本。",
+                    _ => "成绩已更正，请替换此副本。"
+                };
+                list.AddExpanded(message, notice.fileName + "\n" + (notice.read ? "已读" : "未读"),
+                    notice.read ? null : "标记已读", notice.read ? null : () => StartCoroutine(ReadGradeExportNotice(notice.id)));
+            }
+            if (notices.Length == 0) list.Add("暂无通知", "");
+        });
+    }
+
+    private IEnumerator ReadGradeExportNotice(long id)
+    {
+        var version = pageVersion;
+        yield return Send($"/api/grade-export-notices/{id}/read", null, "PUT", token, _ =>
+        {
+            if (version == pageVersion && currentPage == UiPage.Exams) StartCoroutine(LoadGradeExportNotices());
+        });
+    }
+
+    [Serializable] private sealed class GradeExportRequest { public string[] recipients; }
+    [Serializable] private sealed class GradeExportNoticeEnvelope { public GradeExportNotice[] items; }
+    [Serializable] private sealed class GradeExportNotice
+    {
+        public long id;
+        public string fileName, action;
+        public bool read;
     }
 
     [Serializable] private sealed class TeacherGradeReportDto

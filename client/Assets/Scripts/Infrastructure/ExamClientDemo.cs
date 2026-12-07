@@ -14,6 +14,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 {
     [SerializeField] private string baseUrl = "http://localhost:5000";
     [SerializeField] private UiRoot uiRoot;
+    [SerializeField] private UiRoot alternateExamLayout;
     private readonly ClientSession session = new();
     private string token { get => session.Token; set => session.Token = value; }
     private string role { get => session.Role; set => session.Role = value; }
@@ -44,8 +45,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private void Update()
     {
+        FitActiveExamLayout(Screen.safeArea);
         TickExamEvents();
         TickPracticeSync();
+        TickClassPack();
         if (examSession.Exam == null || submitting) return;
         if (DeadlineReached)
         {
@@ -78,6 +81,13 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     {
         if (uiRoot == null) throw new InvalidOperationException("The scene must assign its UI root.");
         Bind(uiRoot.View);
+        var alternate = uiRoot.AddAlternateExam(alternateExamLayout);
+        if (alternate != null)
+        {
+            alternate.examAnswerText.onValueChanged.AddListener(value => ChangeTextAnswer(alternate, value));
+            BindExamNavigation(alternate);
+            BindExamControls(alternate);
+        }
     }
 
     private void Bind(UiLayoutView v)
@@ -127,6 +137,12 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         v.importQuestions.onClick.AddListener(() => StartCoroutine(ImportQuestions(v.importPath.text)));
         BindPublishPreview(v);
         BindExamNavigation(v);
+        BindExamControls(v);
+        v.environment.text = "请使用教师分配的账号参加考试。";
+    }
+
+    private void BindExamControls(UiLayoutView v)
+    {
         for (var i = 0; i < v.options.Length; i++)
         {
             var option = i + 1;
@@ -157,7 +173,6 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         v.confirmSubmit.onClick.AddListener(() => StartCoroutine(SubmitExam()));
         v.leaveExam.onClick.AddListener(() => { if (!submitting) QueueUi(() => { examSession.Exam = null; ShowStudentHome(); }); });
 
-        v.environment.text = "请使用教师分配的账号参加考试。";
     }
 
     private void ShowPage(UiPage page)
@@ -170,6 +185,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         if (page != UiPage.Practice && uiRoot.View.practice.gameObject.activeInHierarchy) LeavePractice();
         if (page != UiPage.SchoolRoster) schoolRosterPresenter?.Exit();
         pendingPublication = null;
+        if (page == UiPage.Exam) uiRoot.FitExamToWindow(Screen.safeArea);
         uiRoot.Show(page, role == "Teacher", signedInName);
         CloseQuestionEditor();
         foreach (var v in uiRoot.Views)
@@ -214,6 +230,21 @@ public sealed partial class ExamClientDemo : MonoBehaviour
 
     private bool CanStartExam(ExamDto exam) => ExamActionLabel(exam) is "开始考试" or "继续考试";
 
+    private void FitActiveExamLayout(Rect available)
+    {
+        if (currentPage != UiPage.Exam || examSession.Exam == null) return;
+        var previous = uiRoot.View;
+        var dialogOpen = previous.submitDialog.activeSelf;
+        var drawerOpen = previous.questionDrawer.activeSelf;
+        var summary = previous.submitSummary.text;
+        var canConfirm = previous.confirmSubmit.interactable;
+        if (!uiRoot.FitExamToWindow(available)) return;
+        uiRoot.Show(UiPage.Exam, false, signedInName);
+        ShowExam();
+        if (drawerOpen) uiRoot.View.OpenQuestionDrawer();
+        if (dialogOpen) SetSubmitDialog(summary, canConfirm);
+    }
+
     private void ShowExam()
     {
         if (examSession.Exam == null) return;
@@ -235,6 +266,9 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             }
             var q = examSession.Questions[examSession.QuestionIndex];
             var textQuestion = IsTextQuestion(q);
+            var bodySize = ReadFontSize(BodyFontKey);
+            ApplyFontSize(v.questionStem, bodySize);
+            foreach (var label in v.optionLabels) ApplyFontSize(label, bodySize);
             v.questionStem.text = textQuestion ? $"{QuestionTypeName(q.questionType)}　{q.stem}" : q.stem;
             v.examAnswerText.transform.parent.gameObject.SetActive(textQuestion);
             v.examAnswerText.characterLimit = q.questionType == FillBlank ? 500 : 16384;
@@ -364,10 +398,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     {
         examSession.Pending.Clear();
         WriteDraft();
-        if (examSession.Draft != null && PlayerPrefs.HasKey(examSession.Draft.NavigationKey))
+        try { examSession.Draft?.DeleteNavigation(); }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
         {
-            PlayerPrefs.DeleteKey(examSession.Draft.NavigationKey);
-            PlayerPrefs.Save();
+            Debug.LogWarning("无法删除本机考试导航。");
         }
         reviewQuestions.Clear();
         examSession.Draft = null;

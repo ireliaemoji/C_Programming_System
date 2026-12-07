@@ -167,6 +167,9 @@ public sealed partial class ExamClientDemo
                 list.AddExpanded($"{row.title} · {action}", $"{status}\n{target}\n{change}\n{row.reason}", null, null);
                 if (row.canReview)
                 {
+                    if (row.attemptId > 0)
+                        list.Add("本案评阅资料", "查阅公布成绩和可用的程序作答", "查看",
+                            () => StartCoroutine(LoadReviewEvidence(row.id)));
                     list.Add("批准此申请", "", "批准", () => StartCoroutine(ReviewResult(row.id, true)));
                     list.Add("驳回此申请", "", "驳回", () => StartCoroutine(ReviewResult(row.id, false)));
                 }
@@ -182,6 +185,26 @@ public sealed partial class ExamClientDemo
             _ => StartCoroutine(LoadResultReviews()));
         reviewMutationPending = false;
     }
+
+    private IEnumerator LoadReviewEvidence(long id)
+    {
+        var version = pageVersion;
+        yield return Send($"/api/exam-result-reviews/{id}/evidence", null, "GET", token, json =>
+        {
+            if (version != pageVersion || currentPage != UiPage.Exams) return;
+            var evidence = JsonUtility.FromJson<ReviewEvidence>(json);
+            var list = uiRoot.View.teacherExamList;
+            list.Clear();
+            list.Add("本案评阅资料", "", "返回", () => StartCoroutine(LoadResultReviews()));
+            foreach (var program in evidence?.programs ?? Array.Empty<ReviewEvidenceProgram>())
+                list.AddExpanded($"第 {program.questionNumber} 题程序作答", program.source, null, null);
+            if (evidence?.programs == null || evidence.programs.Length == 0)
+                list.Add("无可查阅的程序作答", "");
+        });
+    }
+
+    [Serializable] private sealed class ReviewEvidence { public ReviewEvidenceProgram[] programs; }
+    [Serializable] private sealed class ReviewEvidenceProgram { public int questionNumber; public string source; }
 
     [Serializable] private sealed class ResultChangeNote { public string reason, publicNote; }
     [Serializable] private sealed class DeletionStatus

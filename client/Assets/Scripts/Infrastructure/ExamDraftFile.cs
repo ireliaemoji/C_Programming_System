@@ -17,6 +17,7 @@ internal sealed class ExamDraftFile
 {
     private readonly string path;
     public string NavigationKey { get; }
+    private string NavigationPath => path + ".navigation";
 
     public ExamDraftFile(string server, string username, long examId, long attemptId)
     {
@@ -51,6 +52,32 @@ internal sealed class ExamDraftFile
         }
         if (File.Exists(path)) File.Replace(temporary, path, null);
         else File.Move(temporary, path);
+    }
+
+    public string ReadNavigation()
+    {
+        if (File.Exists(NavigationPath)) return File.ReadAllText(NavigationPath);
+        var previous = PlayerPrefs.GetString(NavigationKey, "");
+        if (previous.Length > 0) WriteNavigation(previous);
+        return previous;
+    }
+
+    public void WriteNavigation(string json)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        var temporary = NavigationPath + ".tmp";
+        File.WriteAllText(temporary, json);
+        if (File.Exists(NavigationPath)) File.Replace(temporary, NavigationPath, null);
+        else File.Move(temporary, NavigationPath);
+        PlayerPrefs.DeleteKey(NavigationKey);
+        PlayerPrefs.Save();
+    }
+
+    public void DeleteNavigation()
+    {
+        File.Delete(NavigationPath);
+        PlayerPrefs.DeleteKey(NavigationKey);
+        PlayerPrefs.Save();
     }
 
     [Serializable]

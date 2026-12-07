@@ -105,11 +105,11 @@ internal sealed class ExamTemplates(string connectionString, ExamDatabase databa
         var snapshots = new string[items.Length];
         foreach (var index in Enumerable.Range(0, items.Length).OrderBy(index => items[index].QuestionId))
         {
-            await using var command = new MySqlCommand("""
+            await using var command = new MySqlCommand($"""
                 SELECT points, CAST(JSON_ARRAY(stem,option_a,option_b,option_c,option_d,correct_option,
                    question_type,definition) AS CHAR)
-                FROM questions WHERE id=@id AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)
-                FOR SHARE
+                FROM questions q WHERE q.id=@id AND q.is_published=TRUE AND {QuestionSharing.TeacherCanUse}
+                FOR SHARE OF q
                 """, connection, tx);
             command.Parameters.AddWithValue("@id", items[index].QuestionId);
             command.Parameters.AddWithValue("@teacher", teacher);

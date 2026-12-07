@@ -39,6 +39,7 @@ builder.Services.AddSingleton(services => new ExamSettlement(connectionString, s
 builder.Services.AddSingleton(services => new GradeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new ProgramJudgeStore(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new TeacherGradeReportQuery(connectionString, services.GetRequiredService<ExamDatabase>()));
+builder.Services.AddSingleton(services => new GradeExportRegister(connectionString, services.GetRequiredService<ExamDatabase>()));
 builder.Services.AddSingleton(services => new AccountStore(connectionString,
     services.GetRequiredService<ExamDatabase>(), services.GetRequiredService<IPasswordHasher<UserRecord>>(),
     services.GetRequiredService<IDataProtectionProvider>()));
@@ -58,6 +59,7 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddHostedService<ExamDeadlineWorker>();
 builder.Services.AddHostedService<ExamEventRetention>();
+builder.Services.AddHostedService<SchoolExamRetention>();
 builder.Services.AddSingleton<AccountDeletion>();
 builder.Services.AddHostedService<AccountDeletionWorker>();
 builder.Services.AddSingleton<DockerProgramJudge>();
@@ -189,6 +191,7 @@ ExamEvents.Map(teacher, api);
 ExamGovernance.Map(teacher, api);
 
 teacher.MapTeacherGradeReports();
+GradeExportRegister.Map(api);
 
 GradingEndpoints.Map(teacher, api);
 

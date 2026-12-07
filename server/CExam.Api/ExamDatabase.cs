@@ -243,6 +243,9 @@ public sealed class ExamDatabase
         await ApplyMigrationAsync(connection, 19, "019_exam_class_statistics.sql", ct);
         await ApplyMigrationAsync(connection, 20, "020_program_rejudge.sql", ct);
         await ApplyMigrationAsync(connection, 21, "021_practice_catalog.sql", ct);
+        await ApplyMigrationAsync(connection, 22, "022_question_sharing.sql", ct);
+        await ApplyMigrationAsync(connection, 23, "023_school_exam_retention.sql", ct);
+        await ApplyMigrationAsync(connection, 24, "024_grade_export_register.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -263,6 +266,19 @@ public sealed class ExamDatabase
         }
         if (version == 11) await EnsureColumnAsync(connection, "exams", "instructions", "TEXT NULL", ct);
         if (version == 13) await EnsureColumnAsync(connection, "exam_attempts", "invalid_reason", "VARCHAR(1000) NULL", ct);
+        if (version == 23)
+        {
+            await EnsureColumnAsync(connection, "exams", "grades_published_at", "DATETIME(6) NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "answers_expired_at", "DATETIME(6) NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "results_expired_at", "DATETIME(6) NULL", ct);
+        }
+        if (version == 22)
+        {
+            await EnsureColumnAsync(connection, "questions", "question_source", "VARCHAR(200) NULL", ct);
+            await EnsureColumnAsync(connection, "questions", "question_template", "TEXT NULL", ct);
+            await EnsureColumnAsync(connection, "practice_history", "text_answer_hash", "CHAR(64) CHARACTER SET ascii NULL", ct);
+            await EnsureColumnAsync(connection, "practice_history", "text_result", "JSON NULL", ct);
+        }
         if (version == 21)
         {
             await EnsureColumnAsync(connection, "questions", "practice_topic", "VARCHAR(64) NULL", ct);
@@ -294,7 +310,19 @@ public sealed class ExamDatabase
         using var stream = typeof(ExamDatabase).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
             ?? throw new InvalidOperationException($"Database migration {version} is missing.");
         using var reader = new StreamReader(stream);
-        await ExecuteAsync(connection, await reader.ReadToEndAsync(ct), ct);
+        var migration = await reader.ReadToEndAsync(ct);
+        if (version == 23)
+        {
+            // MySQL commits index creation before recording the migration. Resume after an interrupted startup.
+            using var index = new MySqlCommand("""
+                SELECT 1 FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='exams' AND index_name='ix_school_exam_retention'
+                LIMIT 1
+                """, connection);
+            if (await index.ExecuteScalarAsync(ct) is null)
+                await ExecuteAsync(connection, migration, ct);
+        }
+        else await ExecuteAsync(connection, migration, ct);
         using var mark = new MySqlCommand("INSERT INTO schema_migrations(version) VALUES (@version)", connection);
         mark.Parameters.AddWithValue("@version", version);
         await mark.ExecuteNonQueryAsync(ct);

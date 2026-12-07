@@ -62,7 +62,11 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             var examId = Convert.ToInt64(await create.ExecuteScalarAsync(cancellationToken));
             for (var index = 0; index < items.Length; index++)
             {
-                await using var add = new MySqlCommand("INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition) SELECT @exam, id, @order, COALESCE(@points,points), stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition FROM questions WHERE id=@question AND is_published=TRUE AND (owner_id=@teacher OR owner_id IS NULL)", connection, transaction);
+                await using var add = new MySqlCommand($"""
+                    INSERT INTO exam_questions(exam_id, question_id, sort_order, points, stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition)
+                    SELECT @exam, id, @order, COALESCE(@points,points), stem, option_a, option_b, option_c, option_d, correct_option, question_type, definition
+                    FROM questions q WHERE q.id=@question AND q.is_published=TRUE AND {QuestionSharing.TeacherCanUse}
+                    """, connection, transaction);
                 add.Parameters.AddWithValue("@exam", examId);
                 add.Parameters.AddWithValue("@teacher", teacherId);
                 add.Parameters.AddWithValue("@question", items[index].QuestionId);
@@ -131,6 +135,17 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
                 studentParameter.Value = assignment.UserId;
                 await classAssign.ExecuteNonQueryAsync(cancellationToken);
             }
+            await using var scoped = new MySqlCommand("""
+                SELECT 1 FROM exam_questions eq
+                JOIN question_shares qs ON qs.question_id=eq.question_id AND qs.class_id IS NOT NULL
+                JOIN exam_assignments ea ON ea.exam_id=eq.exam_id
+                WHERE eq.exam_id=@exam AND NOT EXISTS (
+                    SELECT 1 FROM class_members cm WHERE cm.class_id=qs.class_id AND cm.user_id=ea.user_id
+                ) LIMIT 1
+                """, connection, transaction);
+            scoped.Parameters.AddWithValue("@exam", examId);
+            if (await scoped.ExecuteScalarAsync(cancellationToken) is not null)
+                throw new ArgumentException("试卷中的班级共享题只可分配给该班成员。");
             await transaction.CommitAsync(cancellationToken);
             return examId;
         }

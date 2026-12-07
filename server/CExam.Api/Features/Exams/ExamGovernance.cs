@@ -22,6 +22,11 @@ internal sealed class ExamGovernance(string connectionString, ExamDatabase datab
         });
         api.MapGet("/exam-result-reviews", async (ClaimsPrincipal user, ExamGovernance store, CancellationToken ct) =>
             Results.Ok(await store.ListAsync(user.UserId(), ct)));
+        api.MapGet("/exam-result-reviews/{id:long}/evidence", async (long id, HttpContext http, ClaimsPrincipal user, ExamGovernance store, CancellationToken ct) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            return await store.ReadEvidenceAsync(user.UserId(), id, ct);
+        }).RequireAuthorization("Teacher");
         api.MapPost("/exam-result-reviews/{id:long}", (long id, ReviewInput input, ClaimsPrincipal user, ExamGovernance store, CancellationToken ct) =>
             input.Approve is bool approve ? store.ReviewAsync(user.UserId(), id, approve, ct)
                 : Task.FromResult(Results.BadRequest(new { message = "请选择批准或驳回。" })));
@@ -162,6 +167,7 @@ internal sealed class ExamGovernance(string connectionString, ExamDatabase datab
                 correction.Parameters.AddWithValue("@note", string.IsNullOrWhiteSpace(note) ? "如需复核，请联系课程教师。" : note);
                 if (await correction.ExecuteNonQueryAsync(ct) != 1)
                     return Results.Conflict(new { message = "答卷已变更，请重新核对后提交。" });
+                await GradeExportRegister.NotifyAsync(connection, transaction, "Replace", request, attempt, null, ct);
             }
             else await ApplyVoidAsync(connection, transaction, exam, note, ct);
         }
@@ -175,6 +181,35 @@ internal sealed class ExamGovernance(string connectionString, ExamDatabase datab
         await transaction.CommitAsync(ct);
         return Results.Ok();
     }
+
+    private async Task<IResult> ReadEvidenceAsync(long actor, long review, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        using var command = new MySqlCommand("""
+            SELECT t.id,COALESCE(t.published_score_override,t.total_score),q.sort_order,a.answer_text
+            FROM exam_result_changes r
+            JOIN exams e ON e.id=r.exam_id
+            JOIN school_reviewers g ON g.school_id=e.school_id AND g.user_id=@actor
+            JOIN exam_attempts t ON t.id=r.attempt_id AND t.exam_id=e.id
+            LEFT JOIN exam_questions q ON q.exam_id=e.id AND q.question_type='Program' AND e.answers_expired_at IS NULL
+            LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=q.question_id
+            WHERE r.id=@review AND r.status='Pending' AND r.requested_by<>@actor
+            ORDER BY q.sort_order
+            """, connection);
+        command.Parameters.AddWithValue("@actor", actor);
+        command.Parameters.AddWithValue("@review", review);
+        await using var row = await command.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct)) return Results.NotFound();
+        var score = row.IsDBNull(1) ? (int?)null : row.GetInt32(1);
+        var programs = new List<ReviewProgram>();
+        do
+        {
+            if (!row.IsDBNull(3)) programs.Add(new(row.GetInt32(2), row.GetString(3)));
+        } while (await row.ReadAsync(ct));
+        return Results.Ok(new { score, programs });
+    }
+
+    private sealed record ReviewProgram(int QuestionNumber, string Source);
 
     private async Task<List<ReviewRow>> ListAsync(long actor, CancellationToken ct)
     {

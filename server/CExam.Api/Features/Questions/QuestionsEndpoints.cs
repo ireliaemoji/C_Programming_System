@@ -3,10 +3,13 @@ using System.Security.Claims;
 internal static class QuestionsEndpoints
 {
     private sealed record PracticeExplanationRequest(string? PracticeExplanation);
-    private sealed record PracticeMetadataRequest(string? Topic, int Difficulty, string? Visibility);
+    private sealed record PracticeMetadataRequest(string? Topic, int Difficulty, string? Visibility, string? Source, string? Template);
 
     internal static void Map(RouteGroupBuilder teacher)
     {
+        teacher.MapPut("/questions/{id:long}/sharing", (long id, QuestionSharing.Change request, ClaimsPrincipal user,
+            ExamDatabase database, IConfiguration configuration, CancellationToken ct) =>
+            QuestionSharing.SetAsync(configuration.GetConnectionString("Default")!, database, configuration, user.UserId(), id, request, ct));
         teacher.MapGet("/questions", async (ClaimsPrincipal user, QuestionStore store, CancellationToken cancellationToken) =>
         {
             return Results.Ok(await store.GetTeacherQuestionsAsync(user.UserId(), cancellationToken));
@@ -16,10 +19,11 @@ internal static class QuestionsEndpoints
             {
                 var topic = request.Topic?.Trim();
                 if (topic is { Length: > 64 } || topic?.Any(char.IsControl) == true || request.Difficulty is < 0 or > 3 ||
-                    request.Visibility is not (null or "" or "PublicPractice" or "TeacherPrivate"))
-                    return Results.BadRequest(new { message = "知识点最多 64 字，难度应为 0–3，可见性应为公开练习或教师私有。" });
+                    request.Visibility is not (null or "" or "PublicPractice" or "TeacherPrivate") ||
+                    request.Source?.Trim().Length > 200 || request.Template?.Trim().Length > 4000)
+                    return Results.BadRequest(new { message = "请检查知识点、难度、可见性、来源及模板的范围。" });
                 return await store.UpdatePracticeMetadataAsync(user.UserId(), id, topic, request.Difficulty,
-                    string.IsNullOrEmpty(request.Visibility) ? null : request.Visibility, ct)
+                    string.IsNullOrEmpty(request.Visibility) ? null : request.Visibility, request.Source?.Trim(), request.Template?.Trim(), ct)
                     ? Results.Ok() : Results.NotFound(new { message = "题目不可编辑或程序题未使用自动评分。" });
             });
 
