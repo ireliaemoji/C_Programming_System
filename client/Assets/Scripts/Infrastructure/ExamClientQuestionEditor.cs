@@ -16,6 +16,8 @@ public sealed partial class ExamClientDemo
     private long editorQuestionId;
     private int editorCaseIndex;
     private bool questionSaving;
+    private QuestionDto practiceMetadataQuestion;
+    private string editorVisibility;
 
     private static bool IsTextQuestion(AttemptQuestionDto question) =>
         question.questionType == FillBlank || question.questionType == ProgramQuestion;
@@ -70,6 +72,8 @@ public sealed partial class ExamClientDemo
 
     private void OpenQuestionEditor(QuestionDto question)
     {
+        practiceMetadataQuestion = null;
+        editorVisibility = question?.visibility ?? "TeacherPrivate";
         editorQuestionId = question?.id ?? 0;
         editorQuestionType = question?.questionType ?? FillBlank;
         editorScoringMode = question?.questionType == ProgramQuestion ? question.definition?.scoringMode : "Automatic";
@@ -91,7 +95,54 @@ public sealed partial class ExamClientDemo
 
     private void CloseQuestionEditor()
     {
+        practiceMetadataQuestion = null;
         foreach (var view in uiRoot.Views) view.questionEditor.SetActive(false);
+    }
+
+    private void OpenPracticeMetadataEditor(QuestionDto question)
+    {
+        if (questionSaving) return;
+        practiceMetadataQuestion = question;
+        foreach (var view in uiRoot.Views)
+        {
+            view.questionEditor.SetActive(true);
+            view.questionEditorTitle.text = $"题目 #{question.id} 的练习设置";
+            view.chooseProgram.gameObject.SetActive(false);
+            view.chooseBlank.gameObject.SetActive(false);
+            view.programCaseEditor.SetActive(false);
+            view.questionEditStem.transform.parent.gameObject.SetActive(false);
+            view.questionEditPoints.transform.parent.gameObject.SetActive(false);
+            view.questionEditAnswers.transform.parent.gameObject.SetActive(true);
+            view.questionEditAnswers.transform.parent.Find("Caption").GetComponent<Text>().text = "三行依次填写知识点、难度 0–3、公开 / 私有";
+            if (view.questionEditAnswers.placeholder is Text placeholder) placeholder.text = "第三行留空可保留当前可见性";
+            var visibility = question.visibility == "PublicPractice" ? "公开" : question.visibility == "TeacherPrivate" ? "私有" : "";
+            view.questionEditAnswers.SetTextWithoutNotify($"{question.practiceTopic}\n{question.practiceDifficulty}\n{visibility}");
+        }
+    }
+
+    private IEnumerator SavePracticeMetadata(string input, long questionId)
+    {
+        var parts = input.Split('\n');
+        var visibility = parts.Length > 2 ? parts[2].Trim() : "";
+        if (parts.Length is < 2 or > 3 || !int.TryParse(parts[1], out var difficulty) || difficulty is < 0 or > 3 ||
+            visibility is not ("" or "公开" or "私有") || parts[0].Trim().Length > 64)
+        {
+            SetStatus("请填写知识点（最多 64 字）、难度（0 至 3）和可见性（公开、私有或留空）。");
+            yield break;
+        }
+        questionSaving = true;
+        var request = new PracticeMetadataRequest
+        {
+            topic = parts[0].Trim(), difficulty = difficulty,
+            visibility = visibility == "公开" ? "PublicPractice" : visibility == "私有" ? "TeacherPrivate" : ""
+        };
+        yield return Send($"/api/teacher/questions/{questionId}/practice-metadata", JsonUtility.ToJson(request), "PATCH", token, _ =>
+        {
+            CloseQuestionEditor();
+            RefreshTeacherPage(UiPage.Questions);
+            SetStatus("练习设置已保存。");
+        });
+        questionSaving = false;
     }
 
     private void ChangeQuestionEditorType(string type)
@@ -149,6 +200,11 @@ public sealed partial class ExamClientDemo
     private IEnumerator SaveTypedQuestion(UiLayoutView view)
     {
         if (questionSaving) yield break;
+        if (practiceMetadataQuestion != null)
+        {
+            yield return SavePracticeMetadata(view.questionEditAnswers.text, practiceMetadataQuestion.id);
+            yield break;
+        }
         if (editorQuestionType == "SingleChoice")
         {
             var explanation = view.questionEditAnswers.text.Trim();
@@ -177,7 +233,7 @@ public sealed partial class ExamClientDemo
         var request = new QuestionDto
         {
             stem = view.questionEditStem.text, points = points, questionType = editorQuestionType,
-            isPublished = true, visibility = "TeacherPrivate", definition = new DefinitionDto()
+            isPublished = true, visibility = editorVisibility, definition = new DefinitionDto()
         };
         if (editorQuestionType == ProgramQuestion)
         {
@@ -275,5 +331,6 @@ public sealed partial class ExamClientDemo
     [Serializable] internal sealed class DefinitionDto { public string[] acceptedAnswers; public ProgramTestDto[] testCases; public string scoringMode; }
     [Serializable] internal sealed class ProgramTestDto { public string input = "", expectedOutput = ""; }
     [Serializable] private sealed class PracticeExplanationRequest { public string practiceExplanation; }
+    [Serializable] private sealed class PracticeMetadataRequest { public string topic, visibility; public int difficulty; }
     [Serializable] private sealed class CaseResultDto { public int number, points; public string status; }
 }

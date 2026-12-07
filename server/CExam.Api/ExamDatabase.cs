@@ -240,6 +240,9 @@ public sealed class ExamDatabase
         await ApplyMigrationAsync(connection, 16, "016_account_recovery.sql", ct);
         await ApplyMigrationAsync(connection, 17, "017_class_ownership.sql", ct);
         await ApplyMigrationAsync(connection, 18, "018_account_deletion.sql", ct);
+        await ApplyMigrationAsync(connection, 19, "019_exam_class_statistics.sql", ct);
+        await ApplyMigrationAsync(connection, 20, "020_program_rejudge.sql", ct);
+        await ApplyMigrationAsync(connection, 21, "021_practice_catalog.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -260,6 +263,11 @@ public sealed class ExamDatabase
         }
         if (version == 11) await EnsureColumnAsync(connection, "exams", "instructions", "TEXT NULL", ct);
         if (version == 13) await EnsureColumnAsync(connection, "exam_attempts", "invalid_reason", "VARCHAR(1000) NULL", ct);
+        if (version == 21)
+        {
+            await EnsureColumnAsync(connection, "questions", "practice_topic", "VARCHAR(64) NULL", ct);
+            await EnsureColumnAsync(connection, "questions", "practice_difficulty", "TINYINT NULL", ct);
+        }
         if (version == 15)
         {
             await EnsureColumnAsync(connection, "exams", "voided_at", "DATETIME(6) NULL", ct);

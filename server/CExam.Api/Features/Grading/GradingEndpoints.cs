@@ -2,6 +2,7 @@ using System.Security.Claims;
 
 internal static class GradingEndpoints
 {
+    private sealed record RejudgeRequest(string? Reason);
     internal static void Map(RouteGroupBuilder teacher, RouteGroupBuilder api)
     {
         teacher.MapPut("/exams/{examId:long}/attempts/{attemptId:long}/validity", async (long examId, long attemptId, AttemptValidityRequest request, ClaimsPrincipal user, GradeStore store, CancellationToken ct) =>
@@ -26,6 +27,20 @@ internal static class GradingEndpoints
             var published = await store.PublishTeacherGradesAsync(user.UserId(), id, cancellationToken);
             return published is null ? Results.NotFound() : published.Value ? Results.Ok(new { published = true }) : Results.Conflict(new { message = "请在考试结束、评测完成并处理系统错误后发布成绩。" });
         });
+
+        teacher.MapGet("/attempts/{attempt:long}/answers/{question:long}/rejudges",
+            (long attempt, long question, ClaimsPrincipal user, ProgramJudgeStore store, CancellationToken ct) =>
+                store.ReadRejudgesAsync(user.UserId(), attempt, question, ct));
+        teacher.MapPost("/attempts/{attempt:long}/answers/{question:long}/rejudges",
+            async (long attempt, long question, RejudgeRequest request, ClaimsPrincipal user, ProgramJudgeStore store,
+                IConfiguration configuration, CancellationToken ct) =>
+            {
+                var reason = request.Reason?.Trim();
+                if (reason is not { Length: > 0 and <= 500 }) return Results.BadRequest(new { message = "请输入重判原因，最多 500 字。" });
+                if (!configuration.GetValue<bool>("Judge:Enabled"))
+                    return Results.Json(new { message = "自动评测未启用，暂不能重判。" }, statusCode: 503);
+                return await store.RejudgeAsync(user.UserId(), attempt, question, reason, ct);
+            });
 
         teacher.MapGet("/attempts/{id:long}/answers", async (long id, ClaimsPrincipal user, GradeStore store, CancellationToken cancellationToken) =>
         {

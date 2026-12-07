@@ -400,7 +400,15 @@ A 机原 API 占用了默认可执行文件，改用临时输出后构建通过�
 
 ## 2026-12-07 公开题包完整性需求差异
 
-状态为待实施，审查基线 `4df49ff`。原需求 BANK-05 要求包标识、版本、大小与哈希校验。现有 [服务端题包](../server/CExam.Api/Features/Practice/PracticeStore.cs) 以内容 SHA-256 生成版本，[Unity 下载路径](../client/Assets/Scripts/Infrastructure/ExamClientPractice.cs) 检查版本串格式和题目结构后替换缓存。结构正确但内容被改动的包缺少内容校验。后续按确认的题包协议复验完整下载、结构合法但内容不匹配和旧缓存保留。见 [阶段需求审查](tasks/2026-11-30-phase-closeout.md#2026-12-07-需求审查)。
+状态为已实施。审查基线 `4df49ff` 的 v1 客户端仅检查版本串和题目结构。v2 新增固定包标识、字节数和 SHA-256，客户端复算后才替换缓存；v1 本机缓存和下载协议保留用于兼容。另在隔离验证中发现新增迁移需显式注册为嵌入资源，已补齐 019–021 注册并重新运行 API。见 [A 机验收](validation/2026-12-07-A-remaining-requirements.md)。
+
+## 2026-12-07 Android 验收包构建
+
+Unity 生成的 Android 工程在 Gradle 下载 Google Maven 的 `gradle-settings-api:7.4.2` 时遇到 TLS 握手中断。使用 Google Maven 下载该文件，核对 Gradle 元数据中的 SHA-256 后，仅在隔离副本的生成工程中加入本地仓库引用。原 Gradle 任务通过。ADB 默认端口 5037 被已有本地 API 占用，改用 15037 查询，未发现连接设备。[A 机验收](validation/2026-12-07-A-remaining-requirements.md)
+
+## 2026-12-07 重判与逐题统计复审
+
+评测关闭时，重判原本仍会把结果改成等待评测。现于排队前返回 503。校方可以更正整卷总分，逐题统计现在只纳入已评分完成的答卷，趋势和班级仍按有效的已发布总分计算。登录练习目录含账号收藏，响应增加 `Cache-Control: no-store`。复验见 [A 机记录](validation/2026-12-07-A-remaining-requirements.md#推送前复验)。
 
 ## 2026-12-07 历史考试缺少发布班级
 

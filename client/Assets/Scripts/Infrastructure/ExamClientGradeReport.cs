@@ -9,6 +9,134 @@ public sealed partial class ExamClientDemo
 {
     private bool exportingGradeReport;
 
+    private static string RejudgePath(TeacherAttemptDto attempt, ReviewAnswerDto answer) =>
+        $"/api/teacher/attempts/{attempt.id}/answers/{answer.questionId}/rejudges";
+
+    private IEnumerator LoadRejudgeHistory(TeacherExamDto exam, TeacherAttemptDto attempt, ReviewAnswerDto[] answers, ReviewAnswerDto answer)
+    {
+        var version = pageVersion;
+        yield return Send(RejudgePath(attempt, answer), null, "GET", token, response =>
+        {
+            var history = JsonUtility.FromJson<RejudgeEnvelope>($"{{\"items\":{response}}}");
+            QueueUi(() =>
+            {
+                if (version != pageVersion || currentPage != UiPage.Exams || role != "Teacher") return;
+                var list = uiRoot.View.teacherExamList;
+                list.Clear();
+                list.Add(exam.title, $"第 {answer.questionNumber} 题重判记录", "返回", () => ShowTeacherAnswers(exam, attempt, answers));
+                foreach (var row in history?.items ?? Array.Empty<RejudgeDto>())
+                {
+                    var outcome = string.IsNullOrEmpty(row.nextStatus) ? "待完成" : $"{JudgeLabel(row.nextStatus)} {row.nextPoints} 分";
+                    list.AddExpanded($"{JudgeLabel(row.previousStatus)} {row.previousPoints} 分 → {outcome}",
+                        $"教师 #{row.teacherId} · {row.queuedAt.Replace('T', ' ')} UTC\n{row.reason}", null, null);
+                }
+                if ((history?.items?.Length ?? 0) == 0) list.Add("暂无重判记录", "");
+            });
+        });
+    }
+
+    private void ShowRejudgeEditor(TeacherExamDto exam, TeacherAttemptDto attempt, ReviewAnswerDto[] answers, ReviewAnswerDto answer)
+    {
+        foreach (var view in uiRoot.Views)
+        {
+            view.gradePoints.gameObject.SetActive(false);
+            view.gradeHint.text = "填写自动重判原因（1–500 字）";
+            view.gradeFeedback.SetTextWithoutNotify("");
+            view.saveGrade.onClick.RemoveAllListeners();
+            view.saveGrade.onClick.AddListener(() =>
+            {
+                var reason = view.gradeFeedback.text.Trim();
+                if (reason.Length is < 1 or > 500) SetStatus("请填写 1–500 字的重判原因。");
+                else StartCoroutine(QueueRejudge(exam, attempt, answer, reason));
+            });
+            view.closeGradeEditor.onClick.RemoveAllListeners();
+            view.closeGradeEditor.onClick.AddListener(() => QueueUi(() => ShowTeacherAnswers(exam, attempt, answers)));
+            view.gradeEditor.SetActive(true);
+        }
+    }
+
+    private IEnumerator QueueRejudge(TeacherExamDto exam, TeacherAttemptDto attempt, ReviewAnswerDto answer, string reason)
+    {
+        if (reviewMutationPending) yield break;
+        reviewMutationPending = true;
+        var version = pageVersion;
+        yield return Send(RejudgePath(attempt, answer), JsonUtility.ToJson(new RejudgeDto { reason = reason }), "POST", token, _ =>
+        {
+            if (version != pageVersion || currentPage != UiPage.Exams || role != "Teacher") return;
+            foreach (var view in uiRoot.Views) view.gradeEditor.SetActive(false);
+            SetStatus("重判已排队。");
+            StartCoroutine(LoadTeacherAnswers(exam, attempt));
+        });
+        reviewMutationPending = false;
+    }
+
+    private IEnumerator LoadGradeTrend()
+    {
+        var version = pageVersion;
+        yield return Send("/api/teacher/grade-trend", null, "GET", token, response =>
+        {
+            var trend = JsonUtility.FromJson<ExamTrendEnvelope>($"{{\"items\":{response}}}");
+            QueueUi(() =>
+            {
+                if (version != pageVersion || currentPage != UiPage.Exams || role != "Teacher") return;
+                var list = uiRoot.View.teacherExamList;
+                list.Clear();
+                list.Add("跨考试成绩趋势", "最近 100 场已发布成绩的考试", "返回", RenderTeacherExams);
+                foreach (var row in trend?.items ?? Array.Empty<ExamTrendDto>())
+                {
+                    var score = row.count == 0 ? "暂无有效成绩" :
+                        $"平均 {row.average:0.##} / {row.maxScore} 分 · {row.count} 人";
+                    var date = DateTime.TryParse(row.endAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var end)
+                        ? end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " UTC · " : "";
+                    list.Add(row.title, date + score);
+                }
+                if ((trend?.items?.Length ?? 0) == 0) list.Add("暂无已发布成绩的考试", "");
+            });
+        });
+    }
+
+    private IEnumerator LoadQuestionStats(TeacherExamDto exam, TeacherGradeReportDto report)
+    {
+        var version = pageVersion;
+        yield return Send($"/api/teacher/exams/{exam.id}/question-stats", null, "GET", token, response =>
+        {
+            var stats = JsonUtility.FromJson<QuestionStatsEnvelope>($"{{\"items\":{response}}}");
+            QueueUi(() =>
+            {
+                if (version != pageVersion || currentPage != UiPage.Exams || role != "Teacher") return;
+                var list = uiRoot.View.teacherExamList;
+                list.Clear();
+                list.Add(exam.title, "逐题得分与作答人数", "返回", () => ShowTeacherGradeReport(exam, report));
+                foreach (var row in stats?.items ?? Array.Empty<QuestionStatsDto>())
+                {
+                    var score = row.count == 0 ? "暂无有效答卷" :
+                        $"平均 {row.average:0.##} / {row.maxScore} 分 · 作答 {row.answered} / {row.count} 人";
+                    list.AddExpanded($"题目 #{row.questionId} · {score}", row.stem, null, null);
+                }
+            });
+        });
+    }
+
+    private IEnumerator LoadClassStats(TeacherExamDto exam, TeacherGradeReportDto report)
+    {
+        var version = pageVersion;
+        yield return Send($"/api/teacher/exams/{exam.id}/class-stats", null, "GET", token, response =>
+        {
+            var stats = JsonUtility.FromJson<ClassStatsEnvelope>($"{{\"items\":{response}}}");
+            QueueUi(() =>
+            {
+                if (version != pageVersion || currentPage != UiPage.Exams || role != "Teacher") return;
+                var list = uiRoot.View.teacherExamList;
+                list.Clear();
+                list.Add(exam.title, "按发布时的班级分配统计", "返回", () => ShowTeacherGradeReport(exam, report));
+                foreach (var row in stats?.items ?? Array.Empty<ClassStatsDto>())
+                    list.Add(row.name, $"应考 {row.assigned} 人 · 有效成绩 {row.count} 人" +
+                        (row.count > 0 ? $" · 平均 {row.average:0.##} 分" : ""));
+                if ((stats?.items?.Length ?? 0) == 0) list.Add("暂无班级分配记录", "");
+            });
+        });
+    }
+
     private IEnumerator LoadTeacherGradeReport(TeacherExamDto exam)
     {
         var source = uiRoot.View.pages[(int)UiPage.Exams];
@@ -28,6 +156,11 @@ public sealed partial class ExamClientDemo
         var list = uiRoot.View.teacherExamList;
         list.Clear();
         list.Add(exam.title, "成绩汇总", "返回答卷", () => StartCoroutine(LoadTeacherAttempts(exam)));
+        if (exam.gradesPublished && !report.isVoided)
+        {
+            list.Add("按题统计", "", "查看", () => StartCoroutine(LoadQuestionStats(exam, report)));
+            list.Add("按班级统计", "", "查看", () => StartCoroutine(LoadClassStats(exam, report)));
+        }
         var average = report.publishedCount > 0 ? report.averageScore.ToString("0.00", CultureInfo.InvariantCulture) + " 分" : "暂无";
         list.AddExpanded("单场考试汇总",
             report.isVoided ? "考试已作废\n参考率 —" :
@@ -77,5 +210,35 @@ public sealed partial class ExamClientDemo
     {
         public string studentUsername, status, submittedAt;
         public int score;
+    }
+
+    [Serializable] private sealed class ExamTrendEnvelope { public ExamTrendDto[] items; }
+    [Serializable] private sealed class ExamTrendDto
+    {
+        public string title, endAt;
+        public int maxScore, count;
+        public float average;
+    }
+    [Serializable] private sealed class QuestionStatsEnvelope { public QuestionStatsDto[] items; }
+    [Serializable] private sealed class QuestionStatsDto
+    {
+        public long questionId;
+        public string stem;
+        public int maxScore, count, answered;
+        public float average;
+    }
+    [Serializable] private sealed class ClassStatsEnvelope { public ClassStatsDto[] items; }
+    [Serializable] private sealed class ClassStatsDto
+    {
+        public string name;
+        public int assigned, count;
+        public float average;
+    }
+    [Serializable] private sealed class RejudgeEnvelope { public RejudgeDto[] items; }
+    [Serializable] private sealed class RejudgeDto
+    {
+        public long teacherId;
+        public string reason, previousStatus, nextStatus, queuedAt;
+        public int previousPoints, nextPoints;
     }
 }

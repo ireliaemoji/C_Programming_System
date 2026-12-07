@@ -10,6 +10,13 @@ public sealed partial class ExamClientDemo
 {
     private enum QuestionFilter { All, Unanswered, Review }
     private const string FeedbackSoundKey = "Ui.FeedbackSound";
+    private const string MusicKey = "Ui.BackgroundMusic";
+    private const string BodyFontKey = "Ui.BodyFontSize";
+    private const string CodeFontKey = "Ui.CodeFontSize";
+    private static readonly string[] FontSizeNames = { "标准", "大", "小" };
+    private static readonly float[] FontScales = { 1f, 1.15f, .9f };
+    private readonly Dictionary<Text, int> originalFontSizes = new();
+    private AudioSource backgroundMusic;
     private readonly HashSet<long> reviewQuestions = new();
     private QuestionFilter questionFilter;
 
@@ -30,16 +37,77 @@ public sealed partial class ExamClientDemo
             PlayerPrefs.SetInt(FeedbackSoundKey, FeedbackSoundEnabled ? 0 : 1);
             PlayerPrefs.Save();
             if (!FeedbackSoundEnabled && blockedActionAudio != null) blockedActionAudio.Stop();
-            RefreshSoundSetting();
+            RefreshClientSettings();
         });
-        RefreshSoundSetting();
+        var settings = view.toggleFeedbackSound.transform.parent;
+        settings.Find("ToggleMusic").GetComponent<Button>().onClick.AddListener(() =>
+            SetClientSetting(MusicKey, PlayerPrefs.GetInt(MusicKey) == 0 ? 1 : 0));
+        settings.Find("BodyFontSize").GetComponent<Button>().onClick.AddListener(() =>
+            SetClientSetting(BodyFontKey, (ReadFontSize(BodyFontKey) + 1) % FontScales.Length));
+        settings.Find("CodeFontSize").GetComponent<Button>().onClick.AddListener(() =>
+            SetClientSetting(CodeFontKey, (ReadFontSize(CodeFontKey) + 1) % FontScales.Length));
+        settings.Find("ToggleMotion").GetComponent<Button>().onClick.AddListener(() =>
+            SetClientSetting(UiLayoutView.MotionKey, UiLayoutView.MotionEnabled ? 0 : 1));
+        RefreshClientSettings();
     }
 
-    private void RefreshSoundSetting()
+    private void SetClientSetting(string key, int value)
     {
-        var label = FeedbackSoundEnabled ? "提示音：开启" : "提示音：关闭";
+        PlayerPrefs.SetInt(key, value);
+        PlayerPrefs.Save();
+        RefreshClientSettings();
+        RefreshBackgroundMusic();
+    }
+
+    private static int ReadFontSize(string key) => Mathf.Clamp(PlayerPrefs.GetInt(key), 0, FontScales.Length - 1);
+
+    private void RefreshClientSettings()
+    {
+        var bodySize = ReadFontSize(BodyFontKey);
+        var codeSize = ReadFontSize(CodeFontKey);
         foreach (var view in uiRoot.Views)
-            view.toggleFeedbackSound.GetComponentInChildren<Text>().text = label;
+        {
+            var settings = view.toggleFeedbackSound.transform.parent;
+            view.toggleFeedbackSound.GetComponentInChildren<Text>(true).text = "提示音：" + (FeedbackSoundEnabled ? "开启" : "关闭");
+            settings.Find("ToggleMusic").GetComponentInChildren<Text>(true).text = "背景音乐：" + (PlayerPrefs.GetInt(MusicKey) != 0 ? "开启" : "关闭");
+            settings.Find("BodyFontSize").GetComponentInChildren<Text>(true).text = "正文字号：" + FontSizeNames[bodySize];
+            settings.Find("CodeFontSize").GetComponentInChildren<Text>(true).text = "代码字号：" + FontSizeNames[codeSize];
+            settings.Find("ToggleMotion").GetComponentInChildren<Text>(true).text = "界面动效：" + (UiLayoutView.MotionEnabled ? "开启" : "关闭");
+            ApplyFontSize(view.questionStem, bodySize);
+            ApplyFontSize(view.practice.stem, bodySize);
+            ApplyFontSize(view.practice.details, bodySize);
+            foreach (var label in view.optionLabels) ApplyFontSize(label, bodySize);
+            foreach (var label in view.practice.optionLabels) ApplyFontSize(label, bodySize);
+            ApplyFontSize(view.testInput.textComponent, codeSize);
+            ApplyFontSize(view.testOutput.textComponent, codeSize);
+        }
+    }
+
+    private void ApplyFontSize(Text label, int size)
+    {
+        if (!originalFontSizes.TryGetValue(label, out var original))
+        {
+            original = label.fontSize;
+            originalFontSizes.Add(label, original);
+        }
+        label.fontSize = Mathf.RoundToInt(original * FontScales[size]);
+    }
+
+    private void RefreshBackgroundMusic()
+    {
+        if (PlayerPrefs.GetInt(MusicKey) == 0 || currentPage == UiPage.Exam)
+        {
+            if (backgroundMusic != null) backgroundMusic.Stop();
+            return;
+        }
+        if (backgroundMusic == null)
+        {
+            backgroundMusic = gameObject.AddComponent<AudioSource>();
+            backgroundMusic.playOnAwake = false;
+            backgroundMusic.loop = true;
+            backgroundMusic.clip = Resources.Load<AudioClip>("SettingsMusic");
+        }
+        if (!backgroundMusic.isPlaying && backgroundMusic.clip != null) backgroundMusic.Play();
     }
 
     private void GoToQuestion(int index)
@@ -68,7 +136,8 @@ public sealed partial class ExamClientDemo
         var label = view.markReview.GetComponentInChildren<Text>().rectTransform;
         Tween.StopAll(onTarget: label);
         label.localScale = Vector3.one;
-        Tween.PunchScale(label, new Vector3(.06f, .06f, 0), duration: .16f, frequency: 8, useUnscaledTime: true);
+        if (UiLayoutView.MotionEnabled)
+            Tween.PunchScale(label, new Vector3(.06f, .06f, 0), duration: .16f, frequency: 8, useUnscaledTime: true);
     }
 
     private void RefreshReviewButton()

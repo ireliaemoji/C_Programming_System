@@ -57,6 +57,8 @@ public sealed class UiLayoutView : MonoBehaviour
     private Vector2 drawerRestPosition;
     private Vector2 answerRestPosition, answerRestSize;
     private bool drawerPositionKnown, keyboardAdjusted;
+    public const string MotionKey = "Ui.InterfaceMotion";
+    public static bool MotionEnabled => PlayerPrefs.GetInt(MotionKey, 1) != 0;
 
     public void OpenQuestionDrawer()
     {
@@ -68,6 +70,11 @@ public sealed class UiLayoutView : MonoBehaviour
         }
         if (questionDrawer.activeSelf) return;
         questionDrawer.SetActive(true);
+        if (!MotionEnabled)
+        {
+            drawer.anchoredPosition = drawerRestPosition;
+            return;
+        }
         drawerTween = Tween.UIAnchoredPosition(drawer, drawerRestPosition + new Vector2(36, 0),
             drawerRestPosition, .16f, Ease.OutCubic, useUnscaledTime: true);
     }

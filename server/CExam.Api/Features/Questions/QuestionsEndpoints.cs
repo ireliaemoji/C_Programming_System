@@ -3,6 +3,7 @@ using System.Security.Claims;
 internal static class QuestionsEndpoints
 {
     private sealed record PracticeExplanationRequest(string? PracticeExplanation);
+    private sealed record PracticeMetadataRequest(string? Topic, int Difficulty, string? Visibility);
 
     internal static void Map(RouteGroupBuilder teacher)
     {
@@ -10,6 +11,17 @@ internal static class QuestionsEndpoints
         {
             return Results.Ok(await store.GetTeacherQuestionsAsync(user.UserId(), cancellationToken));
         });
+        teacher.MapPatch("/questions/{id:long}/practice-metadata",
+            async (long id, PracticeMetadataRequest request, ClaimsPrincipal user, QuestionStore store, CancellationToken ct) =>
+            {
+                var topic = request.Topic?.Trim();
+                if (topic is { Length: > 64 } || topic?.Any(char.IsControl) == true || request.Difficulty is < 0 or > 3 ||
+                    request.Visibility is not (null or "" or "PublicPractice" or "TeacherPrivate"))
+                    return Results.BadRequest(new { message = "知识点最多 64 字，难度应为 0–3，可见性应为公开练习或教师私有。" });
+                return await store.UpdatePracticeMetadataAsync(user.UserId(), id, topic, request.Difficulty,
+                    string.IsNullOrEmpty(request.Visibility) ? null : request.Visibility, ct)
+                    ? Results.Ok() : Results.NotFound(new { message = "题目不可编辑或程序题未使用自动评分。" });
+            });
 
         teacher.MapPost("/questions", async (QuestionInput request, ClaimsPrincipal user, QuestionStore store, CancellationToken cancellationToken) =>
         {

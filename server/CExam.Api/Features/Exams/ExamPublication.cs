@@ -75,6 +75,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             if (Convert.ToInt64(await maxScore.ExecuteScalarAsync(cancellationToken)) > int.MaxValue)
                 throw new ArgumentException("整份试卷的总分过大。");
             var studentIds = new HashSet<long>(request.StudentIds ?? []);
+            var classAssignments = new List<(long ClassId, long UserId)>();
             if (request.ClassIds is not null)
             {
                 foreach (var classId in request.ClassIds.Distinct().Order())
@@ -93,7 +94,12 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
                     target.Parameters.AddWithValue("@class", classId);
                     await target.ExecuteNonQueryAsync(cancellationToken);
                     await using var memberReader = await members.ExecuteReaderAsync(cancellationToken);
-                    while (await memberReader.ReadAsync(cancellationToken)) studentIds.Add(memberReader.GetInt64(0));
+                    while (await memberReader.ReadAsync(cancellationToken))
+                    {
+                        var userId = memberReader.GetInt64(0);
+                        studentIds.Add(userId);
+                        classAssignments.Add((classId, userId));
+                    }
                     await memberReader.DisposeAsync();
                 }
             }
@@ -112,6 +118,18 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
                     """, connection, transaction);
                 assign.Parameters.AddWithValue("@exam", examId); assign.Parameters.AddWithValue("@student", studentId);
                 if (await assign.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ArgumentException("考试包含不存在或不在当前教师授权范围内的学生。");
+            }
+            using var classAssign = new MySqlCommand("""
+                INSERT INTO exam_class_assignments(exam_id,class_id,user_id) VALUES (@exam,@class,@student)
+                """, connection, transaction);
+            classAssign.Parameters.AddWithValue("@exam", examId);
+            var classParameter = classAssign.Parameters.Add("@class", MySqlDbType.Int64);
+            var studentParameter = classAssign.Parameters.Add("@student", MySqlDbType.Int64);
+            foreach (var assignment in classAssignments)
+            {
+                classParameter.Value = assignment.ClassId;
+                studentParameter.Value = assignment.UserId;
+                await classAssign.ExecuteNonQueryAsync(cancellationToken);
             }
             await transaction.CommitAsync(cancellationToken);
             return examId;

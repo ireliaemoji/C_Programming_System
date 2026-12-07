@@ -7,6 +7,18 @@ internal static class TeacherGradeReportEndpoints
     {
         teacher.MapGet("/exams/{id:long}/grade-report", GetReportAsync);
         teacher.MapGet("/exams/{id:long}/grade-report.csv", ExportReportAsync);
+        teacher.MapGet("/grade-trend", async (ClaimsPrincipal user, TeacherGradeReportQuery query, CancellationToken ct) =>
+            Results.Ok(await query.GetTrendAsync(user.UserId(), ct)));
+        teacher.MapGet("/exams/{id:long}/question-stats", async (long id, ClaimsPrincipal user, TeacherGradeReportQuery query, CancellationToken ct) =>
+        {
+            var rows = await query.GetQuestionStatsAsync(user.UserId(), id, ct);
+            return rows is null ? Results.NotFound() : Results.Ok(rows);
+        });
+        teacher.MapGet("/exams/{id:long}/class-stats", async (long id, ClaimsPrincipal user, TeacherGradeReportQuery query, CancellationToken ct) =>
+        {
+            var rows = await query.GetClassStatsAsync(user.UserId(), id, ct);
+            return rows is null ? Results.NotFound() : Results.Ok(rows);
+        });
     }
 
     private static async Task<IResult> GetReportAsync(

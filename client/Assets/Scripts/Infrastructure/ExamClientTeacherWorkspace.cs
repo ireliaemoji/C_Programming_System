@@ -198,8 +198,14 @@ public sealed partial class ExamClientDemo
         {
             var editable = question.canEdit;
             var action = question.questionType == "SingleChoice" ? "编辑解析" : "编辑";
-            view.questionList.Add($"#{question.id}　{question.stem}", $"{QuestionTypeName(question.questionType)} · {question.points} 分",
+            var metadata = string.IsNullOrWhiteSpace(question.practiceTopic) ? "" : $" · {question.practiceTopic}";
+            if (question.practiceDifficulty > 0 && question.practiceDifficulty < DifficultyLabels.Length)
+                metadata += " · " + DifficultyLabels[question.practiceDifficulty];
+            if (question.visibility == "PublicPractice") metadata += " · 公开练习";
+            view.questionList.Add($"#{question.id}　{question.stem}", $"{QuestionTypeName(question.questionType)} · {question.points} 分{metadata}",
                 editable ? action : null, editable ? () => OpenQuestionEditor(question) : (Action)null);
+            if (editable)
+                view.questionList.Add($"题目 #{question.id} 的练习设置", "", "编辑", () => OpenPracticeMetadataEditor(question));
         }
     }
 
@@ -217,6 +223,7 @@ public sealed partial class ExamClientDemo
         var view = uiRoot.View;
         view.teacherExamList.Clear();
         view.teacherExamList.Add("作废与成绩更正", "", "查看复核申请", () => StartCoroutine(LoadResultReviews()));
+        view.teacherExamList.Add("跨考试成绩趋势", "", "查看趋势", () => StartCoroutine(LoadGradeTrend()));
         foreach (var exam in teacherWorkspace.Exams)
             view.teacherExamList.Add(exam.title, $"#{exam.id}　{exam.questionCount} 题　分配 {exam.assignmentCount} 人",
                 "查看答卷", () => StartCoroutine(LoadTeacherAttempts(exam)));

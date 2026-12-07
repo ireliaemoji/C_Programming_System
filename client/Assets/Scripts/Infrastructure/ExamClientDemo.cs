@@ -165,6 +165,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         if (browsingClassMembers) ExitClassMembers();
         schoolAccess?.Exit();
         currentPage = page;
+        RefreshBackgroundMusic();
         pageVersion++;
         if (page != UiPage.Practice && uiRoot.View.practice.gameObject.activeInHierarchy) LeavePractice();
         if (page != UiPage.SchoolRoster) schoolRosterPresenter?.Exit();
@@ -238,6 +239,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             v.examAnswerText.transform.parent.gameObject.SetActive(textQuestion);
             v.examAnswerText.characterLimit = q.questionType == FillBlank ? 500 : 16384;
             v.examAnswerText.lineType = q.questionType == FillBlank ? InputField.LineType.SingleLine : InputField.LineType.MultiLineNewline;
+            ApplyFontSize(v.examAnswerText.textComponent, ReadFontSize(q.questionType == ProgramQuestion ? CodeFontKey : BodyFontKey));
             v.examAnswerText.interactable = !submitting && !DeadlineReached;
             v.examAnswerText.SetTextWithoutNotify(q.answerText ?? "");
             var labels = new[] { q.optionA, q.optionB, q.optionC, q.optionD };
@@ -540,6 +542,15 @@ public sealed partial class ExamClientDemo : MonoBehaviour
             {
                 Action edit = exam.isVoided || exam.gradesPublished || excluded || !answer.canGrade ? null : () => QueueUi(() => ShowScoreChoices(exam, attemptItem, answers, answer));
                 AddReviewAnswer(v.teacherExamList, answer, edit);
+                if (answer.questionType == ProgramQuestion && !string.IsNullOrWhiteSpace(answer.answerText))
+                {
+                    v.teacherExamList.Add($"第 {answer.questionNumber} 题重判记录", "", "查看记录",
+                        () => StartCoroutine(LoadRejudgeHistory(exam, attemptItem, answers, answer)));
+                    if (!exam.isVoided && !exam.gradesPublished && !excluded && !answer.manuallyGraded &&
+                        !string.IsNullOrEmpty(answer.judgeStatus) && answer.judgeStatus is not ("Pending" or "AwaitingManual"))
+                        v.teacherExamList.Add($"第 {answer.questionNumber} 题自动评测", "", "申请重判",
+                            () => ShowRejudgeEditor(exam, attemptItem, answers, answer));
+                }
             }
         }
     }
@@ -788,7 +799,7 @@ public sealed partial class ExamClientDemo : MonoBehaviour
     {
         SetStatus(message);
         field.Select();
-        if (!blockedActionTween.isAlive)
+        if (UiLayoutView.MotionEnabled && !blockedActionTween.isAlive)
         {
             var label = view.publishExam.GetComponentInChildren<Text>();
             blockedActionTween = Tween.ShakeLocalPosition(label.rectTransform, new Vector3(12, 0, 0),
@@ -989,9 +1000,10 @@ public sealed partial class ExamClientDemo : MonoBehaviour
         });
     }
 
-    private IEnumerator Send(string path, string json, string method, string bearer, Action<string> success, Action<long> failure = null, bool showError = true)
+    private IEnumerator Send(string path, string json, string method, string bearer, Action<string> success, Action<long> failure = null, bool showError = true, int timeout = 5)
     {
         using var request = new UnityWebRequest(baseUrl.TrimEnd('/') + path, method);
+        request.timeout = timeout;
         if (json != null)
         {
             request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));

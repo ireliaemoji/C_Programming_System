@@ -104,6 +104,7 @@ internal sealed class AccountDeletion(ExamGovernance store, IConfiguration confi
             DELETE FROM exam_attempts WHERE user_id=@user;
             DELETE FROM exam_assignments WHERE user_id=@user;
             DELETE FROM practice_history WHERE user_id=@user;
+            DELETE FROM practice_favorites WHERE user_id=@user;
             DELETE FROM practice_review WHERE user_id=@user;
             DELETE FROM question_answers WHERE user_id=@user;
             DELETE FROM class_members WHERE user_id=@user;

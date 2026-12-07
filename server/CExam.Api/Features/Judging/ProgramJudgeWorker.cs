@@ -2,9 +2,15 @@ using MySqlConnector;
 
 internal sealed class ProgramJudgeWorker(ProgramJudgeStore store, DockerProgramJudge judge, IConfiguration configuration, ILogger<ProgramJudgeWorker> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!configuration.GetValue<bool>("Judge:Enabled")) return;
+        if (!configuration.GetValue<bool>("Judge:Enabled")) return Task.CompletedTask;
+        var parallelism = Math.Clamp(configuration.GetValue("Judge:Parallelism", 1), 1, 8);
+        return Task.WhenAll(Enumerable.Range(0, parallelism).Select(_ => RunSlotAsync(stoppingToken)));
+    }
+
+    private async Task RunSlotAsync(CancellationToken stoppingToken)
+    {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         do
         {

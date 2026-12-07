@@ -7,7 +7,7 @@ public static class QuestionVisibilities
 
 public sealed record UserRecord(long Id, string Username, string PasswordHash, string Role);
 public sealed record QuestionRecord(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, string? Revision = null);
-public sealed record TeacherQuestionRecord(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int CorrectOption, bool IsPublished, string Visibility, int Points, string QuestionType, QuestionDefinition? Definition, bool CanEdit, string? PracticeExplanation);
+public sealed record TeacherQuestionRecord(long Id, string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int CorrectOption, bool IsPublished, string Visibility, int Points, string QuestionType, QuestionDefinition? Definition, bool CanEdit, string? PracticeExplanation, string? PracticeTopic, int? PracticeDifficulty);
 public sealed record QuestionInput(string Stem, string OptionA, string OptionB, string OptionC, string OptionD, int CorrectOption, bool IsPublished, string Visibility, int? Points = null, string QuestionType = ExamQuestionTypes.SingleChoice, QuestionDefinition? Definition = null, string? PracticeExplanation = null);
 public sealed record ExamCreateRequest(string Title, IReadOnlyList<long>? QuestionIds, IReadOnlyList<long>? StudentIds, IReadOnlyList<long>? ClassIds, DateTimeOffset? StartAt, DateTimeOffset? EndAt, int? StartDelayMinutes = null, int? DurationMinutes = null, long? TemplateId = null, string? TemplatePreview = null);
 public sealed record ClassCreateRequest(string Name);

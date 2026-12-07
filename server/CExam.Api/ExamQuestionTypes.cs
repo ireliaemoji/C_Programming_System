@@ -26,13 +26,12 @@ public static class ExamQuestionTypes
             SingleChoice when new[] { question.OptionA, question.OptionB, question.OptionC, question.OptionD }
                 .All(option => !string.IsNullOrWhiteSpace(option) && option.Length <= 500) &&
                 question.CorrectOption is >= 1 and <= 4 && question.Definition is null => null,
-            FillBlank when question.Visibility != QuestionVisibilities.PublicPractice &&
-                question.Definition is { AcceptedAnswers: { Count: >= 1 and <= 10 } answers, TestCases: null or { Count: 0 }, ScoringMode: null or "" } &&
+            FillBlank when question.Definition is { AcceptedAnswers: { Count: >= 1 and <= 10 } answers, TestCases: null or { Count: 0 }, ScoringMode: null or "" } &&
                 answers.All(answer => !string.IsNullOrWhiteSpace(answer) && answer.Length <= MaxBlankCharacters) => null,
-            Program when question.Visibility != QuestionVisibilities.PublicPractice &&
+            Program when (question.Visibility != QuestionVisibilities.PublicPractice || question.Definition?.ScoringMode is null or "" or Automatic) &&
                 question.Definition is { AcceptedAnswers: null or { Count: 0 } } definition &&
                 ValidProgramScoring(definition) => null,
-            FillBlank => "填空题需填写 1 至 10 个可接受答案，每个不超过 500 字，供正式考试使用。",
+            FillBlank => "填空题需填写 1 至 10 个可接受答案，每个不超过 500 字。",
             Program => "请选择有效评分模式。自动和混合评分需配置 1 至 8 组标准输入输出，每项不超过 2048 字。",
             _ => "单选题需填写四个选项，每个不超过 500 字，正确选项为 1 至 4。"
         };
