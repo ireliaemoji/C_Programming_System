@@ -34,6 +34,10 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         try
         {
             await ClassAdministration.LockAsync(connection, transaction, cancellationToken);
+            using var teacher = new MySqlCommand("SELECT id FROM app_users WHERE id=@teacher AND disabled_at IS NULL FOR UPDATE", connection, transaction);
+            teacher.Parameters.AddWithValue("@teacher", teacherId);
+            if (await teacher.ExecuteScalarAsync(cancellationToken) is null)
+                throw new ArgumentException("教师账号已停用。");
             ExamTemplatePreview? template = null;
             if (request.TemplateId is long templateId && templateId > 0)
             {
@@ -44,8 +48,8 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             }
             var items = template?.Items ?? request.QuestionIds!.Select(id => new ExamTemplateItem(id, null)).ToArray();
             await using var create = new MySqlCommand("""
-                INSERT INTO exams(title, created_by, is_published, start_at, end_at, instructions, school_id)
-                VALUES (@title, @teacher, TRUE, @start, @end, @instructions,
+                INSERT INTO exams(title, created_by, responsible_teacher_id, is_published, start_at, end_at, instructions, has_direct_assignments, school_id)
+                VALUES (@title, @teacher, @teacher, TRUE, @start, @end, @instructions, @direct,
                     (SELECT school_id FROM teacher_school_grants WHERE user_id=@teacher AND redeemed_at IS NOT NULL));
                 SELECT LAST_INSERT_ID();
                 """, connection, transaction);
@@ -54,6 +58,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             create.Parameters.AddWithValue("@start", (object?)startAt ?? DBNull.Value);
             create.Parameters.AddWithValue("@end", (object?)endAt ?? DBNull.Value);
             create.Parameters.AddWithValue("@instructions", template?.Template.Instructions);
+            create.Parameters.AddWithValue("@direct", request.StudentIds is { Count: > 0 });
             var examId = Convert.ToInt64(await create.ExecuteScalarAsync(cancellationToken));
             for (var index = 0; index < items.Length; index++)
             {
@@ -72,10 +77,10 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
             var studentIds = new HashSet<long>(request.StudentIds ?? []);
             if (request.ClassIds is not null)
             {
-                foreach (var classId in request.ClassIds.Distinct())
+                foreach (var classId in request.ClassIds.Distinct().Order())
                 {
                     await using var open = new MySqlCommand(
-                        "SELECT 1 FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE", connection, transaction);
+                        "SELECT 1 FROM classes WHERE id=@class AND teacher_id=@teacher AND is_open=TRUE FOR UPDATE", connection, transaction);
                     open.Parameters.AddWithValue("@class", classId);
                     open.Parameters.AddWithValue("@teacher", teacherId);
                     if (await open.ExecuteScalarAsync(cancellationToken) is null)
@@ -83,6 +88,10 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
 
                     await using var members = new MySqlCommand("SELECT cm.user_id FROM class_members cm JOIN classes c ON c.id=cm.class_id LEFT JOIN school_students r ON r.user_id=cm.user_id AND r.school_id=c.school_id WHERE c.id=@class AND c.teacher_id=@teacher AND c.is_open=TRUE AND (c.school_id IS NULL OR r.user_id IS NOT NULL)", connection, transaction);
                     members.Parameters.AddWithValue("@class", classId); members.Parameters.AddWithValue("@teacher", teacherId);
+                    await using var target = new MySqlCommand("INSERT INTO exam_class_targets(exam_id,class_id) VALUES (@exam,@class)", connection, transaction);
+                    target.Parameters.AddWithValue("@exam", examId);
+                    target.Parameters.AddWithValue("@class", classId);
+                    await target.ExecuteNonQueryAsync(cancellationToken);
                     await using var memberReader = await members.ExecuteReaderAsync(cancellationToken);
                     while (await memberReader.ReadAsync(cancellationToken)) studentIds.Add(memberReader.GetInt64(0));
                     await memberReader.DisposeAsync();
@@ -152,7 +161,7 @@ internal sealed class ExamPublication(string connectionString, ExamDatabase data
         var result = new List<TeacherExamRecord>();
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
-        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(DISTINCT eq.question_id), COUNT(DISTINCT ea.user_id), e.start_at, e.end_at, e.grades_published, COALESCE(e.end_at <= UTC_TIMESTAMP(), FALSE), e.voided_at IS NOT NULL FROM exams e LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_assignments ea ON ea.exam_id=e.id WHERE e.created_by=@teacher GROUP BY e.id, e.title, e.start_at, e.end_at, e.grades_published, e.voided_at ORDER BY e.id DESC", connection);
+        await using var command = new MySqlCommand("SELECT e.id, e.title, COUNT(DISTINCT eq.question_id), COUNT(DISTINCT ea.user_id), e.start_at, e.end_at, e.grades_published, COALESCE(e.end_at <= UTC_TIMESTAMP(), FALSE), e.voided_at IS NOT NULL FROM exams e LEFT JOIN exam_questions eq ON eq.exam_id=e.id LEFT JOIN exam_assignments ea ON ea.exam_id=e.id WHERE e.responsible_teacher_id=@teacher GROUP BY e.id, e.title, e.start_at, e.end_at, e.grades_published, e.voided_at ORDER BY e.id DESC", connection);
         command.Parameters.AddWithValue("@teacher", teacherId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) result.Add(new TeacherExamRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetDateTime(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetBoolean(8)));

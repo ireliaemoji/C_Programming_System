@@ -237,6 +237,9 @@ public sealed class ExamDatabase
         await ApplyMigrationAsync(connection, 13, "013_invalid_attempts.sql", ct);
         await ApplyMigrationAsync(connection, 14, "014_practice_history.sql", ct);
         await ApplyMigrationAsync(connection, 15, "015_exam_governance.sql", ct);
+        await ApplyMigrationAsync(connection, 16, "016_account_recovery.sql", ct);
+        await ApplyMigrationAsync(connection, 17, "017_class_ownership.sql", ct);
+        await ApplyMigrationAsync(connection, 18, "018_account_deletion.sql", ct);
     }
 
     private static async Task ApplyMigrationAsync(MySqlConnection connection, int version, string resource, CancellationToken ct)
@@ -269,6 +272,16 @@ public sealed class ExamDatabase
             await EnsureColumnAsync(connection, "exam_attempts", "published_score_override", "INT NULL", ct);
             await EnsureColumnAsync(connection, "exam_attempts", "corrected_at", "DATETIME(6) NULL", ct);
             await EnsureColumnAsync(connection, "app_users", "disabled_at", "DATETIME(6) NULL", ct);
+        }
+        if (version == 17)
+        {
+            await EnsureColumnAsync(connection, "exams", "responsible_teacher_id", "BIGINT NULL", ct);
+            await EnsureColumnAsync(connection, "exams", "has_direct_assignments", "BOOLEAN NOT NULL DEFAULT FALSE", ct);
+        }
+        if (version == 18)
+        {
+            await EnsureColumnAsync(connection, "account_deletion_requests", "approved_at", "DATETIME(6) NULL", ct);
+            await EnsureColumnAsync(connection, "account_deletion_requests", "approved_by", "VARCHAR(128) NULL", ct);
         }
         using var stream = typeof(ExamDatabase).Assembly.GetManifestResourceStream("CExam.Api.Database." + resource)
             ?? throw new InvalidOperationException($"Database migration {version} is missing.");

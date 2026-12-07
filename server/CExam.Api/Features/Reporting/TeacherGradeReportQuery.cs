@@ -41,7 +41,7 @@ internal sealed class TeacherGradeReportQuery(string connectionString, ExamDatab
             FROM exams e LEFT JOIN exam_assignments s ON s.exam_id=e.id
             LEFT JOIN app_users u ON u.id=s.user_id
             LEFT JOIN exam_attempts t ON t.exam_id=e.id AND t.user_id=s.user_id
-            WHERE e.id=@exam AND e.created_by=@teacher
+            WHERE e.id=@exam AND e.responsible_teacher_id=@teacher
             ORDER BY u.username
             """, connection);
         command.Parameters.AddWithValue("@teacher", teacherId);

@@ -2,8 +2,31 @@ using MySqlConnector;
 
 internal static class OperationsAdmin
 {
-    internal static async Task<int> RunAsync(ExamGovernance store, string[] args)
+    internal static async Task<int> RunAsync(ExamGovernance store, AccountStore accounts, AccountDeletion deletion, string[] args)
     {
+        if (args is ["deletion-approve", _] or ["deletion-approve", _, "--apply"])
+        {
+            if (!long.TryParse(args[1], out var id) || id <= 0) return 1;
+            return await deletion.ReviewAsync(id, args.Length == 3, CancellationToken.None);
+        }
+        if (args is ["deletion-receipts"])
+            return await deletion.ListReceiptsAsync(CancellationToken.None);
+        if (args is ["deletion-reapply", var fingerprint] && fingerprint.Length == 64 && fingerprint.All(Uri.IsHexDigit))
+            return await deletion.ReapplyAsync(fingerprint, CancellationToken.None);
+
+        if (args is ["issue-password-recovery", var recoverySchool, var student, var recoveryReason] &&
+            long.TryParse(recoverySchool, out var recoverySchoolId) && recoveryReason.Trim().Length is > 0 and <= 1000)
+        {
+            var credential = await accounts.IssueSchoolRecoveryAsync(recoverySchoolId, student, recoveryReason.Trim(), CancellationToken.None);
+            if (credential is null)
+            {
+                Console.Error.WriteLine("Student account is inactive or outside the specified school.");
+                return 1;
+            }
+            Console.WriteLine(credential);
+            return 0;
+        }
+
         if (args is ["grant-reviewer", var school, var reviewer] && long.TryParse(school, out var schoolId))
             return await ExecuteAsync(store, """
                 INSERT IGNORE INTO school_reviewers(school_id,user_id)
@@ -22,13 +45,15 @@ internal static class OperationsAdmin
             await using var tx = await connection.BeginTransactionAsync();
             using var change = new MySqlCommand("""
                 UPDATE app_users SET disabled_at=IF(@disable,UTC_TIMESTAMP(6),NULL)
-                WHERE username=@user AND (disabled_at IS NULL)=@disable
+                WHERE username=@user AND role<>'Deleted' AND (disabled_at IS NULL)=@disable
+                  AND (@disable OR NOT EXISTS (SELECT 1 FROM account_deletion_requests r WHERE r.user_id=app_users.id AND r.status IN ('Queued','Processing','Failed')))
                 """, connection, tx);
             change.Parameters.AddWithValue("@disable", action == "disable");
             change.Parameters.AddWithValue("@user", user);
             if (await change.ExecuteNonQueryAsync() != 1) return 1;
             using var audit = new MySqlCommand("""
                 DELETE s FROM account_sessions s JOIN app_users u ON u.id=s.user_id WHERE u.username=@user;
+                DELETE r FROM account_recovery_credentials r JOIN app_users u ON u.id=r.user_id WHERE u.username=@user;
                 INSERT INTO account_status_history(user_id,action,operator_name,reason,changed_at)
                 SELECT id,@action,@operator,@reason,UTC_TIMESTAMP(6) FROM app_users WHERE username=@user;
                 """, connection, tx);
@@ -72,16 +97,20 @@ internal static class OperationsAdmin
             return 0;
         }
 
+        if (args.FirstOrDefault() == "transfer-class")
+            return await ClassOwnershipAdmin.RunAsync(store, args[1..]);
+
         if (args is ["transfer-exam", var exam, var successor, var transferReason] &&
             long.TryParse(exam, out var examId) && transferReason.Trim().Length is > 0 and <= 1000)
         {
             await using var connection = await store.OpenAsync(CancellationToken.None);
             await using var tx = await connection.BeginTransactionAsync();
             using var lookup = new MySqlCommand("""
-                SELECT e.created_by,u.id FROM exams e JOIN app_users owner ON owner.id=e.created_by
+                SELECT e.responsible_teacher_id,u.id FROM exams e JOIN app_users owner ON owner.id=e.responsible_teacher_id
                 JOIN teacher_school_grants g ON g.school_id=e.school_id AND g.redeemed_at IS NOT NULL
                 JOIN app_users u ON u.id=g.user_id AND u.role='Teacher' AND u.disabled_at IS NULL
-                WHERE e.id=@exam AND u.username=@successor AND owner.disabled_at IS NOT NULL FOR UPDATE
+                WHERE e.id=@exam AND u.username=@successor AND u.id<>owner.id
+                AND (owner.disabled_at IS NOT NULL OR e.voided_at IS NOT NULL OR e.end_at<=UTC_TIMESTAMP(6)) FOR UPDATE
                 """, connection, tx);
             lookup.Parameters.AddWithValue("@exam", examId);
             lookup.Parameters.AddWithValue("@successor", successor);
@@ -91,7 +120,7 @@ internal static class OperationsAdmin
             var next = row.GetInt64(1);
             await row.DisposeAsync();
             using var change = new MySqlCommand("""
-                UPDATE exams SET created_by=@next WHERE id=@exam;
+                UPDATE exams SET responsible_teacher_id=@next WHERE id=@exam;
                 INSERT INTO exam_ownership_history(exam_id,previous_owner,next_owner,operator_name,reason,changed_at)
                 VALUES(@exam,@previous,@next,@operator,@reason,UTC_TIMESTAMP(6));
                 """, connection, tx);
@@ -110,14 +139,14 @@ internal static class OperationsAdmin
             await using var connection = await store.OpenAsync(CancellationToken.None);
             using var command = new MySqlCommand("""
                 SELECT r.id,u.username,r.status,r.requested_at FROM account_deletion_requests r
-                JOIN app_users u ON u.id=r.user_id WHERE r.status IN ('Pending','Reviewing') ORDER BY r.id
+                JOIN app_users u ON u.id=r.user_id WHERE r.status IN ('Pending','Reviewing','Queued','Processing','Failed') ORDER BY r.id
                 """, connection);
             await using var rows = await command.ExecuteReaderAsync();
             while (await rows.ReadAsync())
                 Console.WriteLine($"{rows.GetInt64(0)}\t{rows.GetString(1)}\t{rows.GetString(2)}\t{rows.GetDateTime(3):O}");
             return 0;
         }
-        Console.Error.WriteLine("operations-admin grant-reviewer | revoke-reviewer | disable | restore | transfer-exam | recount-attendance | list-deletion-requests | deletion-status");
+        Console.Error.WriteLine("operations-admin issue-password-recovery | revoke-reviewer | disable | restore | transfer-class | transfer-exam | recount-attendance | list-deletion-requests | deletion-status | deletion-approve <id> [--apply] | deletion-receipts | deletion-reapply <fingerprint>");
         return 1;
     }
 

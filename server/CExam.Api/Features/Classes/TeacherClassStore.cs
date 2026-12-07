@@ -11,7 +11,7 @@ internal sealed class TeacherClassStore(string connectionString, ExamDatabase da
             INSERT INTO classes(name, join_code, teacher_id, school_id)
             SELECT @name, UPPER(SUBSTRING(REPLACE(UUID(),'-',''),1,8)), u.id, g.school_id
             FROM app_users u LEFT JOIN teacher_school_grants g ON g.user_id=u.id AND g.redeemed_at IS NOT NULL
-            WHERE u.id=@teacher AND u.role='Teacher' AND (g.school_id IS NOT NULL OR (@allowDemo AND u.username='teacher'))
+            WHERE u.id=@teacher AND u.role='Teacher' AND u.disabled_at IS NULL AND (g.school_id IS NOT NULL OR (@allowDemo AND u.username='teacher'))
             """, connection);
         command.Parameters.AddWithValue("@name", name.Trim());
         command.Parameters.AddWithValue("@teacher", teacherId);

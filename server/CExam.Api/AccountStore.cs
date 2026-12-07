@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using MySqlConnector;
 
-public sealed class AccountStore(
+public sealed partial class AccountStore(
     string connectionString,
     ExamDatabase database,
     IPasswordHasher<UserRecord> passwords,
@@ -118,13 +118,31 @@ public sealed class AccountStore(
         return true;
     }
 
-    internal async Task<string?> GetDeletionStatusAsync(long userId, CancellationToken ct)
+    internal async Task<DeletionPreview> GetDeletionPreviewAsync(long userId, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        using var command = new MySqlCommand("SELECT status FROM account_deletion_requests WHERE user_id=@user ORDER BY id DESC LIMIT 1", connection);
+        using var command = new MySqlCommand("""
+            SELECT (SELECT status FROM account_deletion_requests WHERE user_id=@user ORDER BY id DESC LIMIT 1),
+                (SELECT COUNT(*) FROM practice_history WHERE user_id=@user),
+                (SELECT COUNT(*) FROM exam_attempts WHERE user_id=@user),
+                (SELECT COUNT(*) FROM exam_attempts t JOIN exam_answers a ON a.attempt_id=t.id
+                    JOIN exam_questions q ON q.exam_id=t.exam_id AND q.question_id=a.question_id
+                    WHERE t.user_id=@user AND q.question_type='Program' AND a.answer_text IS NOT NULL),
+                (SELECT COUNT(*) FROM exam_attempts t JOIN exams e ON e.id=t.exam_id
+                    WHERE t.user_id=@user AND e.grades_published AND t.status='Submitted'),
+                EXISTS (SELECT 1 FROM school_students WHERE user_id=@user),
+                (SELECT COUNT(*) FROM classes WHERE teacher_id=@user),
+                (SELECT COUNT(*) FROM exams WHERE responsible_teacher_id=@user)
+            """, connection);
         command.Parameters.AddWithValue("@user", userId);
-        return (string?)await command.ExecuteScalarAsync(ct);
+        await using var row = await command.ExecuteReaderAsync(ct);
+        await row.ReadAsync(ct);
+        return new DeletionPreview(row.IsDBNull(0) ? null : row.GetString(0), row.GetInt64(1), row.GetInt64(2),
+            row.GetInt64(3), row.GetInt64(4), row.GetBoolean(5), row.GetInt64(6), row.GetInt64(7));
     }
+
+    internal sealed record DeletionPreview(string? Status, long PracticeEntries, long ExamAttempts, long CodeAnswers,
+        long PublishedExamResults, bool SchoolIdentity, long ManagedClasses, long ManagedExams);
 
     public async Task<string?> IssueCodeAsync(string email, string purpose, CancellationToken ct)
     {
@@ -139,6 +157,10 @@ public sealed class AccountStore(
         cooldown.Parameters.AddWithValue("@user", userId);
         cooldown.Parameters.AddWithValue("@purpose", purpose);
         if (await cooldown.ExecuteScalarAsync(ct) is { } recent && Convert.ToBoolean(recent)) return null;
+
+        using var enabled = new MySqlCommand("SELECT id FROM app_users WHERE id=@user AND disabled_at IS NULL", connection, transaction);
+        enabled.Parameters.AddWithValue("@user", userId);
+        if (await enabled.ExecuteScalarAsync(ct) is null) return null;
 
         var code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6", CultureInfo.InvariantCulture);
         using var insert = new MySqlCommand("""
@@ -155,12 +177,27 @@ public sealed class AccountStore(
         return code;
     }
 
+    internal async Task<bool> CanDeliverCodeAsync(string email, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        using var command = new MySqlCommand("""
+            SELECT u.id FROM account_emails e JOIN app_users u ON u.id=e.user_id
+            WHERE e.email=@email AND u.disabled_at IS NULL
+            """, connection);
+        command.Parameters.AddWithValue("@email", email);
+        return await command.ExecuteScalarAsync(ct) is not null;
+    }
+
     public async Task<bool> ConsumeCodeAsync(string email, string purpose, string code, string? newPassword, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var userId = await FindEmailAccountAsync(connection, transaction, email, purpose, ct);
         if (userId is null) return false;
+
+        using var account = new MySqlCommand("SELECT id FROM app_users WHERE id=@user AND disabled_at IS NULL FOR UPDATE", connection, transaction);
+        account.Parameters.AddWithValue("@user", userId);
+        if (await account.ExecuteScalarAsync(ct) is null) return false;
 
         using var lookup = new MySqlCommand("""
             SELECT code_digest FROM account_email_codes WHERE user_id=@user AND purpose=@purpose
@@ -193,10 +230,7 @@ public sealed class AccountStore(
         else if (matches)
         {
             var user = new UserRecord(userId.Value, "", "", "");
-            await UpdatePasswordAsync(connection, transaction, user.Id, passwords.HashPassword(user, newPassword!), ct);
-            using var revoke = new MySqlCommand("DELETE FROM account_sessions WHERE user_id=@user", connection, transaction);
-            revoke.Parameters.AddWithValue("@user", userId);
-            await revoke.ExecuteNonQueryAsync(ct);
+            await ReplacePasswordAsync(connection, transaction, user.Id, passwords.HashPassword(user, newPassword!), ct);
         }
         await transaction.CommitAsync(ct);
         return matches;
@@ -232,6 +266,18 @@ public sealed class AccountStore(
         command.Parameters.AddWithValue("@hash", hash);
         command.Parameters.AddWithValue("@user", userId);
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task ReplacePasswordAsync(MySqlConnection connection, MySqlTransaction transaction, long userId, string hash, CancellationToken ct)
+    {
+        await UpdatePasswordAsync(connection, transaction, userId, hash, ct);
+        using var revoke = new MySqlCommand("""
+            DELETE FROM account_sessions WHERE user_id=@user;
+            DELETE FROM account_recovery_credentials WHERE user_id=@user;
+            DELETE FROM account_email_codes WHERE user_id=@user AND purpose='reset';
+            """, connection, transaction);
+        revoke.Parameters.AddWithValue("@user", userId);
+        await revoke.ExecuteNonQueryAsync(ct);
     }
 
     internal static byte[] HashToken(string token) => SHA256.HashData(Convert.FromHexString(token));

@@ -21,6 +21,9 @@
     <EmbeddedResource Include="Database/013_invalid_attempts.sql" />
     <EmbeddedResource Include="Database/014_practice_history.sql" />
     <EmbeddedResource Include="Database/015_exam_governance.sql" />
+    <EmbeddedResource Include="Database/016_account_recovery.sql" />
+    <EmbeddedResource Include="Database/017_class_ownership.sql" />
+    <EmbeddedResource Include="Database/018_account_deletion.sql" />
   </ItemGroup>
 
 </Project>

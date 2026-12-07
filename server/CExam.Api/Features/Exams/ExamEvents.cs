@@ -106,12 +106,12 @@ internal sealed class ExamEvents(string connectionString, ExamDatabase database)
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(ct);
         await using var command = new MySqlCommand("""
-            SELECT a.id FROM exam_attempts a JOIN exams e ON e.id=a.exam_id WHERE a.id=@attempt AND e.created_by=@teacher;
+            SELECT a.id FROM exam_attempts a JOIN exams e ON e.id=a.exam_id WHERE a.id=@attempt AND e.responsible_teacher_id=@teacher;
             SELECT ev.id,ev.client_session,ev.sequence_number,ev.kind,ev.occurred_at,ev.received_at,ev.received_after_close
             FROM exam_attempt_events ev
             JOIN exam_attempts a ON a.id=ev.attempt_id
             JOIN exams e ON e.id=a.exam_id
-            WHERE ev.attempt_id=@attempt AND e.created_by=@teacher AND ev.id>@after
+            WHERE ev.attempt_id=@attempt AND e.responsible_teacher_id=@teacher AND ev.id>@after
             ORDER BY ev.id LIMIT @limit;
             """, connection);
         command.Parameters.AddWithValue("@attempt", attempt);

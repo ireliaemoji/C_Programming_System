@@ -11,7 +11,8 @@ public sealed partial class ExamClientDemo
         yield return Send("/api/auth/deletion-request", null, "GET", session, json =>
         {
             if (currentPage != UiPage.Settings && currentPage != UiPage.Login) return;
-            var status = JsonUtility.FromJson<DeletionStatus>(json)?.status;
+            var preview = JsonUtility.FromJson<DeletionStatus>(json);
+            var status = preview.status;
             var title = status switch
             {
                 "Pending" => "删除申请 · 待处理",
@@ -20,7 +21,11 @@ public sealed partial class ExamClientDemo
                 _ => "申请删除账号"
             };
             ShowPage(UiPage.Login);
-            accounts.ShowDeletionForm(title, status is "Pending" or "Reviewing", () => ShowPage(UiPage.Settings),
+            var summary = $"涉及账号资料、练习历史 {preview.practiceEntries} 条、答卷 {preview.examAttempts} 份、代码 {preview.codeAnswers} 份、已开放成绩记录 {preview.publishedExamResults} 份";
+            if (preview.schoolIdentity) summary += "，含学校身份";
+            if (preview.managedClasses > 0 || preview.managedExams > 0)
+                summary += $"。待核对负责班级 {preview.managedClasses} 个、考试 {preview.managedExams} 场";
+            accounts.ShowDeletionForm(title, status is "Pending" or "Reviewing", summary, () => ShowPage(UiPage.Settings),
                 password => StartCoroutine(SubmitDeletionRequest(session, password)));
         });
     }
@@ -179,7 +184,12 @@ public sealed partial class ExamClientDemo
     }
 
     [Serializable] private sealed class ResultChangeNote { public string reason, publicNote; }
-    [Serializable] private sealed class DeletionStatus { public string status; }
+    [Serializable] private sealed class DeletionStatus
+    {
+        public string status;
+        public long practiceEntries, examAttempts, codeAnswers, publishedExamResults, managedClasses, managedExams;
+        public bool schoolIdentity;
+    }
     [Serializable] private sealed class DeletionPassword { public string password; }
     [Serializable] private sealed class ScoreCorrection { public string reason; public int score; }
     [Serializable] private sealed class ValidityCorrection { public string reason, publicCategory, publicNote; public bool isInvalid; }

@@ -14,6 +14,7 @@ internal sealed class ProgramJudgeStore(string connectionString, ExamDatabase da
             JOIN exam_answers a ON a.attempt_id=t.id
             JOIN exam_questions eq ON eq.exam_id=t.exam_id AND eq.question_id=a.question_id
             WHERE t.status='Submitted' AND a.judge_status='Pending'
+              AND NOT EXISTS (SELECT 1 FROM account_deletion_requests r WHERE r.user_id=t.user_id AND r.status IN ('Queued','Processing','Failed'))
               AND (a.judge_lease_until IS NULL OR a.judge_lease_until<=UTC_TIMESTAMP(6))
             ORDER BY a.attempt_id, a.question_id LIMIT 1
             """, connection);
@@ -26,9 +27,11 @@ internal sealed class ProgramJudgeStore(string connectionString, ExamDatabase da
                 reader.GetInt32(3), ExamDbValues.ReadJson<QuestionDefinition>(reader, 4)!);
         }
         using var claim = new MySqlCommand("""
-            UPDATE exam_answers SET judge_lease=@lease, judge_lease_until=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE
-            WHERE attempt_id=@attempt AND question_id=@question AND judge_status='Pending'
-              AND (judge_lease_until IS NULL OR judge_lease_until<=UTC_TIMESTAMP(6))
+            UPDATE exam_answers a JOIN exam_attempts t ON t.id=a.attempt_id
+            SET a.judge_lease=@lease, a.judge_lease_until=UTC_TIMESTAMP(6)+INTERVAL 10 MINUTE
+            WHERE a.attempt_id=@attempt AND a.question_id=@question AND a.judge_status='Pending'
+              AND (a.judge_lease_until IS NULL OR a.judge_lease_until<=UTC_TIMESTAMP(6))
+              AND NOT EXISTS (SELECT 1 FROM account_deletion_requests r WHERE r.user_id=t.user_id AND r.status IN ('Queued','Processing','Failed'))
             """, connection);
         AddJobKey(claim, job);
         return await claim.ExecuteNonQueryAsync(ct) == 1 ? job : null;

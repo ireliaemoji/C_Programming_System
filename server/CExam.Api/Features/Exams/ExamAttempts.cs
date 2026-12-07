@@ -9,7 +9,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
         await connection.OpenAsync(cancellationToken);
         await using var command = new MySqlCommand("""
             UPDATE exams SET end_at=UTC_TIMESTAMP()
-            WHERE id=@exam AND created_by=@teacher AND end_at IS NULL AND voided_at IS NULL
+            WHERE id=@exam AND responsible_teacher_id=@teacher AND end_at IS NULL AND voided_at IS NULL
               AND (start_at IS NULL OR start_at <= UTC_TIMESTAMP())
             """, connection);
         command.Parameters.AddWithValue("@exam", examId);
@@ -34,7 +34,7 @@ internal sealed class ExamAttempts(string connectionString, ExamDatabase databas
             JOIN exam_questions eq ON eq.exam_id=t.exam_id
             LEFT JOIN exam_answers ans ON ans.attempt_id=t.id AND ans.question_id=eq.question_id
             LEFT JOIN exam_assignments ea ON ea.exam_id=t.exam_id AND ea.user_id=t.user_id
-            WHERE e.id=@exam AND e.created_by=@teacher
+            WHERE e.id=@exam AND e.responsible_teacher_id=@teacher
             GROUP BY t.id, t.exam_id, u.username, t.status, t.total_score, t.published_score_override, t.submitted_at, t.invalid_reason, ea.access_revoked_at
             ORDER BY t.submitted_at IS NULL, t.submitted_at DESC, t.id DESC
             """, connection);

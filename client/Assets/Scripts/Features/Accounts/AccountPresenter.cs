@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 
 internal sealed class AccountPresenter
 {
@@ -89,15 +90,18 @@ internal sealed class AccountPresenter
             view.accountEmail.SetTextWithoutNotify("");
             view.accountPassword.SetTextWithoutNotify("");
             view.accountCode.SetTextWithoutNotify("");
+            view.accountCode.characterLimit = reset ? 64 : 6;
+            view.accountCode.characterValidation = reset ? InputField.CharacterValidation.None : InputField.CharacterValidation.Integer;
+            view.accountCode.keyboardType = reset ? TouchScreenKeyboardType.Default : TouchScreenKeyboardType.NumberPad;
             view.accountEmail.transform.parent.gameObject.SetActive(true);
             view.accountCode.transform.parent.gameObject.SetActive(true);
             view.accountSendCode.gameObject.SetActive(true);
         }
         UpdateAccountForm();
-        setStatus(!visible ? "请输入账号和密码。" : reset ? "填写已验证的邮箱。" : "填写账号、密码和邮箱。");
+        setStatus(!visible ? "请输入账号和密码。" : reset ? "可用已验证邮箱找回，或直接粘贴学校恢复凭证并设置新密码。" : "填写账号、密码和邮箱。");
     }
 
-    internal void ShowDeletionForm(string title, bool pending, Action back, Action<string> submit)
+    internal void ShowDeletionForm(string title, bool pending, string summary, Action back, Action<string> submit)
     {
         ShowAccountForm(false);
         deletionBack = back;
@@ -110,7 +114,7 @@ internal sealed class AccountPresenter
         view.accountSendCode.gameObject.SetActive(false);
         view.accountConfirm.interactable = !pending;
         view.accountConfirmLabel.text = "提交删除申请";
-        setStatus(pending ? "处理进度见当前页面。" : "请输入当前密码。提交后由管理员核对数据保留范围。");
+        setStatus(summary + (pending ? "。请等待管理员审核。" : "。审核通过后将清理这些个人记录并停用账号。输入当前密码提交申请。"));
     }
 
     private void UpdateAccountForm()
@@ -155,8 +159,16 @@ internal sealed class AccountPresenter
     {
         if (Busy) yield break;
         Busy = true;
-        var request = new AccountRequest { email = view.accountEmail.text, code = view.accountCode.text, newPassword = view.accountPassword.text };
-        var path = resetPassword ? "/api/auth/reset-password" : "/api/auth/verify-email";
+        var code = view.accountCode.text.Trim();
+        var schoolRecovery = resetPassword && code.Length == 64;
+        var request = new AccountRequest
+        {
+            email = schoolRecovery ? null : view.accountEmail.text,
+            code = code,
+            newPassword = view.accountPassword.text
+        };
+        var path = schoolRecovery ? "/api/auth/school-password-recovery"
+            : resetPassword ? "/api/auth/reset-password" : "/api/auth/verify-email";
         yield return send(path, JsonUtility.ToJson(request), _ =>
         {
             Busy = false;

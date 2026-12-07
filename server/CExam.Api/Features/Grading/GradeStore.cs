@@ -48,7 +48,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
     {
         await using var command = new MySqlCommand("""
             SELECT COALESCE(end_at <= UTC_TIMESTAMP(6),FALSE) AND NOT grades_published AND voided_at IS NULL
-            FROM exams WHERE id=@exam AND created_by=@teacher FOR UPDATE
+            FROM exams WHERE id=@exam AND responsible_teacher_id=@teacher FOR UPDATE
             """, connection, transaction);
         command.Parameters.AddWithValue("@exam", examId);
         command.Parameters.AddWithValue("@teacher", teacherId);
@@ -61,7 +61,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
         await using var connection = new MySqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published, eq.question_type, ans.judge_status, eq.definition, a.invalid_reason IS NOT NULL, ea.access_revoked_at IS NOT NULL FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id WHERE a.id=@attempt AND e.created_by=@teacher AND e.voided_at IS NULL FOR UPDATE", connection, transaction);
+        await using var lookup = new MySqlCommand("SELECT eq.points, a.status, e.grades_published, eq.question_type, ans.judge_status, eq.definition, a.invalid_reason IS NOT NULL, ea.access_revoked_at IS NOT NULL FROM exam_attempts a JOIN exams e ON e.id=a.exam_id JOIN exam_questions eq ON eq.exam_id=a.exam_id AND eq.question_id=@question LEFT JOIN exam_answers ans ON ans.attempt_id=a.id AND ans.question_id=eq.question_id LEFT JOIN exam_assignments ea ON ea.exam_id=a.exam_id AND ea.user_id=a.user_id WHERE a.id=@attempt AND e.responsible_teacher_id=@teacher AND e.voided_at IS NULL FOR UPDATE", connection, transaction);
         lookup.Parameters.AddWithValue("@question", questionId);
         lookup.Parameters.AddWithValue("@attempt", attemptId);
         lookup.Parameters.AddWithValue("@teacher", teacherId);
@@ -112,7 +112,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
                 attendance_submitted=(SELECT COUNT(*) FROM exam_attempts t JOIN exam_assignments s
                     ON s.exam_id=t.exam_id AND s.user_id=t.user_id
                     WHERE t.exam_id=@exam AND s.access_revoked_at IS NULL AND t.status='Submitted')
-            WHERE id=@exam AND created_by=@teacher AND end_at <= UTC_TIMESTAMP(6)
+            WHERE id=@exam AND responsible_teacher_id=@teacher AND end_at <= UTC_TIMESTAMP(6)
               AND NOT EXISTS (
                   SELECT 1 FROM exam_attempts t
                   JOIN exam_assignments s ON s.exam_id=t.exam_id AND s.user_id=t.user_id
@@ -127,7 +127,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
             await transaction.CommitAsync(cancellationToken);
             return true;
         }
-        await using var check = new MySqlCommand("SELECT grades_published FROM exams WHERE id=@exam AND created_by=@teacher", connection, transaction);
+        await using var check = new MySqlCommand("SELECT grades_published FROM exams WHERE id=@exam AND responsible_teacher_id=@teacher", connection, transaction);
         check.Parameters.AddWithValue("@exam", examId);
         check.Parameters.AddWithValue("@teacher", teacherId);
         return (await check.ExecuteScalarAsync(cancellationToken)) is { } published ? Convert.ToBoolean(published) : null;
@@ -152,7 +152,7 @@ internal sealed class GradeStore(string connectionString, ExamDatabase database)
             LEFT JOIN exam_answers a ON a.attempt_id=t.id AND a.question_id=eq.question_id
             LEFT JOIN exam_grade_overrides g ON g.attempt_id=t.id AND g.question_id=eq.question_id
             WHERE t.id=@attempt AND t.status='Submitted'
-              AND ((@teacher AND e.created_by=@user)
+              AND ((@teacher AND e.responsible_teacher_id=@user)
                    OR (NOT @teacher AND t.user_id=@user AND ea.access_revoked_at IS NULL AND t.invalid_reason IS NULL
                        AND e.grades_published AND e.voided_at IS NULL AND e.end_at <= UTC_TIMESTAMP()))
             ORDER BY eq.sort_order

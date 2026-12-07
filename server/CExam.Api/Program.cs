@@ -55,6 +55,8 @@ builder.Services.AddRateLimiter(options =>
 });
 builder.Services.AddHostedService<ExamDeadlineWorker>();
 builder.Services.AddHostedService<ExamEventRetention>();
+builder.Services.AddSingleton<AccountDeletion>();
+builder.Services.AddHostedService<AccountDeletionWorker>();
 builder.Services.AddSingleton<DockerProgramJudge>();
 builder.Services.AddHostedService<ProgramJudgeWorker>();
 builder.Services.AddSingleton<QuestionImportService>();
@@ -67,7 +69,8 @@ builder.Services.AddSingleton(services => new SchoolClassMembership(connectionSt
 await using var app = builder.Build();
 if (administerOperations)
 {
-    Environment.ExitCode = await OperationsAdmin.RunAsync(app.Services.GetRequiredService<ExamGovernance>(), args[1..]);
+    Environment.ExitCode = await OperationsAdmin.RunAsync(app.Services.GetRequiredService<ExamGovernance>(),
+        app.Services.GetRequiredService<AccountStore>(), app.Services.GetRequiredService<AccountDeletion>(), args[1..]);
     return;
 }
 if (administerSchools)

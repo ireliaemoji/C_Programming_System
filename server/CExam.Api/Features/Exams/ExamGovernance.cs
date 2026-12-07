@@ -14,7 +14,7 @@ internal sealed class ExamGovernance(string connectionString, ExamDatabase datab
         {
             if (input.Hold is not bool hold) return Results.BadRequest(new { message = "请选择暂停或恢复清理。" });
             await using var connection = await store.OpenAsync(ct);
-            using var command = new MySqlCommand("UPDATE exams SET event_retention_hold=@hold WHERE id=@exam AND created_by=@user", connection);
+            using var command = new MySqlCommand("UPDATE exams SET event_retention_hold=@hold WHERE id=@exam AND responsible_teacher_id=@user", connection);
             command.Parameters.AddWithValue("@hold", hold);
             command.Parameters.AddWithValue("@exam", id);
             command.Parameters.AddWithValue("@user", user.UserId());
@@ -221,7 +221,7 @@ internal sealed class ExamGovernance(string connectionString, ExamDatabase datab
 
     private static async Task<ExamState?> LockExamAsync(MySqlConnection connection, MySqlTransaction transaction, long exam, CancellationToken ct)
     {
-        using var command = new MySqlCommand("SELECT created_by,school_id,grades_published,voided_at IS NOT NULL FROM exams WHERE id=@exam FOR UPDATE", connection, transaction);
+        using var command = new MySqlCommand("SELECT responsible_teacher_id,school_id,grades_published,voided_at IS NOT NULL FROM exams WHERE id=@exam FOR UPDATE", connection, transaction);
         command.Parameters.AddWithValue("@exam", exam);
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1),

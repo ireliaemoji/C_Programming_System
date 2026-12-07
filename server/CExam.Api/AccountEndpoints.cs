@@ -71,9 +71,25 @@ public static class AccountEndpoints
                 ? Results.Ok() : Results.BadRequest(new { message = InvalidCode });
         });
 
+        limited.MapPost("/school-password-recovery", async (SchoolRecoveryRequest request, HttpContext context, IConfiguration configuration, AccountStore accounts, CancellationToken ct) =>
+        {
+            if (!context.Request.IsHttps &&
+                !(!string.IsNullOrWhiteSpace(configuration["Accounts:LocalOutbox"]) &&
+                  context.Connection.RemoteIpAddress is { } remote && System.Net.IPAddress.IsLoopback(remote) &&
+                  context.Connection.LocalIpAddress is { } local && System.Net.IPAddress.IsLoopback(local)))
+                return Results.NotFound();
+
+            if (!ValidPassword(request.NewPassword))
+                return Results.BadRequest(new { message = "新密码须为 8 至 1024 位。" });
+
+            return request.Code is { Length: 64 } && request.Code.All(Uri.IsHexDigit) &&
+                await accounts.ConsumeSchoolRecoveryAsync(request.Code, request.NewPassword, ct)
+                ? Results.Ok() : Results.BadRequest(new { message = "恢复凭证无效或已过期，请联系学校管理员。" });
+        });
+
         var authenticated = auth.MapGroup("").RequireAuthorization();
         authenticated.MapGet("/deletion-request", async (ClaimsPrincipal user, AccountStore accounts, CancellationToken ct) =>
-            Results.Ok(new { status = await accounts.GetDeletionStatusAsync(user.UserId(), ct) }));
+            Results.Ok(await accounts.GetDeletionPreviewAsync(user.UserId(), ct)));
         authenticated.MapPost("/deletion-request", async (DeletionRequest request, ClaimsPrincipal user, AccountStore accounts, CancellationToken ct) =>
             request.Password is { Length: > 0 and <= 1024 } && await accounts.RequestDeletionAsync(user.UserId(), request.Password, ct)
                 ? Results.Accepted() : Results.BadRequest(new { message = "请重新输入当前密码。" }))
@@ -107,5 +123,6 @@ public static class AccountEndpoints
     private sealed record DeletionRequest(string Password);
     private sealed record EmailCodeRequest(string Email, string Purpose);
     private sealed record VerifyEmailRequest(string Email, string Code);
+    private sealed record SchoolRecoveryRequest(string Code, string NewPassword);
     private sealed record ResetPasswordRequest(string Email, string Code, string NewPassword);
 }

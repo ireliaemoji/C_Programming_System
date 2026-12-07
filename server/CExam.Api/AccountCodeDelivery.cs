@@ -29,6 +29,7 @@ internal sealed class AccountCodeDelivery(HttpClient client, IConfiguration conf
             var path = Path.Combine(outbox, Guid.NewGuid().ToString("N") + ".json");
             await File.WriteAllTextAsync(path + ".tmp", JsonSerializer.Serialize(new { to = email, purpose, code }), ct);
             File.Move(path + ".tmp", path);
+            if (!await accounts.CanDeliverCodeAsync(email, CancellationToken.None)) File.Delete(path);
             return;
         }
 

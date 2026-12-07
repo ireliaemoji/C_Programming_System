@@ -53,7 +53,7 @@ internal sealed class PracticeStore(string connectionString, ExamDatabase databa
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         // Serialize submissions for the same account before checking the receipt and updating the wrong-answer book.
-        using var account = new MySqlCommand("SELECT id FROM app_users WHERE id=@user FOR UPDATE", connection, transaction);
+        using var account = new MySqlCommand("SELECT id FROM app_users WHERE id=@user AND disabled_at IS NULL FOR UPDATE", connection, transaction);
         account.Parameters.AddWithValue("@user", userId);
         if (await account.ExecuteScalarAsync(cancellationToken) is null) return new(null);
         var submissionId = (request.SubmissionId ?? Guid.NewGuid()).ToString("N");
