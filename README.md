@@ -2,9 +2,14 @@
 
 ## 项目协作规则
 
-本项目相关对话开始工作前读取 [AGENTS.md](AGENTS.md)。所有已确认的讨论结论与实际实施，必须同步到 [决定记录](docs/decisions.md)、[实施日志](docs/implementation-log.md) 及对应设计、任务、问题和验收文档；最终聊天回复不能代替文档更新。其他电脑拉取仓库后适用相同规则，仓库外对话需显式读取。
+本项目相关对话开始工作前读取 [AGENTS.md](AGENTS.md)。所有已确认的讨论结论与实际实施，必须同步到 [决定记录](docs/decisions.md)、[实施日志](docs/implementation-log.md) 及对应设计、任务、问题和验收文档；最终聊天回复不能代替文档更新。仓库外对话需显式读取。
 
 ## 当前状态
+
+唯一开发目录为 `D:/UnityProject/c_program_system`，分支 `codex/local-development`，起点 `6aa2a34`。 见[工作区](docs/development-workspace.md)和[下一轮任务](docs/tasks/next-implementation.md)。后端构建通过，Docker、隔离库迁移及 API 回归已通过，临时服务已停止。练习队列跨进程回归步骤见[本机复验](docs/validation/2026-12-19-local-6aa2a34.md)。
+
+### 历史交付（原异机验收安排已取消）
+
 
 2026-12-08，A 机完成验收分支 `5aa0309` 的 Windows x64 和 Android 同版出包、空库及 021 → 024 升级回归。B 机独立复验与真机安装仍待执行。[A 机同版验收](docs/validation/2026-12-08-A-5aa0309-package.md)
 
@@ -46,7 +51,7 @@
 - `tools/start-local.ps1`：加载 `.env`、启动 Docker MySQL、验证认证查询并启动 API
 - `docs/phase1-implementation.md`：第一阶段实施与验收记录
 - `docs/issues-and-solutions.md`：问题、原因、处理和剩余动作
-- `docs/multi-computer-deployment.md`：多电脑数据源安排、迁移与安全边界
+- `docs/multi-computer-deployment.md`：本机开发流程、迁移与安全边界
 - `docs/tasks/next-implementation.md`：可交给另一个对话窗口的下一轮实施任务书
 - `docs/tasks/phase2-minimal-business-loop.md`：账户和混合考试阶段的实施状态与 B 机统一复验步骤
 - `docs/design/client-server-design-review.md`：当前客户端和服务端类设计、数据结构及优化建议
@@ -69,13 +74,13 @@
 推荐流程只使用项目专用 Docker MySQL；不会启动、停止或删除本机已有的原生 MySQL 数据目录。
 
 1. 检查环境：`powershell -ExecutionPolicy Bypass -File tools/check-environment.ps1`
-2. 首次使用复制 `.env.example` 为 `.env`，仅在本机设置随机的 `MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`；可按需修改 `MYSQL_HOST_PORT`。
+2. 仅缺少 .env 时复制 `.env.example` 为 `.env`，仅在本机设置随机的 `MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`；可按需修改 `MYSQL_HOST_PORT`。
 3. 缺少必需软件时可执行：`powershell -ExecutionPolicy Bypass -File tools/check-environment.ps1 -InstallMissing`。Unity Hub、Docker Desktop 启动、授权、WSL/虚拟化和系统重启仍可能需要人工完成。
 4. 启动数据库和 API：`powershell -ExecutionPolicy Bypass -File tools/start-local.ps1`。脚本等待容器内应用账号认证并执行 `SELECT 1`，再在 `127.0.0.1:5000` 启动 API；重复执行不会覆盖卷、凭据或占用中的健康 API。
 5. 检查接口：`http://127.0.0.1:5000/health`。
 6. 用 Unity 打开 `client/` 项目并运行 `client/Assets/Scenes/SampleScene.unity`，场景中的 `ApiHealthProbe` 会显示健康检查结果。
 
-停止 API 可执行 `powershell -ExecutionPolicy Bypass -File tools/start-local.ps1 -Stop`，然后执行 `docker compose down` 也可只停止项目容器。不要使用 `docker compose down -v`，以免删除项目卷；不要把 A 的卷或 `.env` 复制到 B。
+停止 API 可执行 `powershell -ExecutionPolicy Bypass -File tools/start-local.ps1 -Stop`，然后执行 `docker compose down` 也可只停止项目容器。不要使用 `docker compose down -v`，以免删除项目卷；不要复制数据库卷或凭据。
 
 `/health` 返回 `200` 表示 API 和 MySQL 均可用；返回 `503` 表示 API 已启动但数据库尚未连接，响应只包含状态字段，不返回内部异常详情。
 
@@ -83,9 +88,7 @@
 
 第一阶段只包含基础环境、健康检查和本地数据库启动配置，不包含账号、题库、考试、代码评测和成绩业务。具体状态见 [`docs/phase1-implementation.md`](docs/phase1-implementation.md)。
 
-## 多电脑部署计划
-
-本机 A 同时开发客户端和服务端，B 按指定提交独立运行并记录问题，A 修复后 B 复验。两边数据库独立，通过结构迁移和种子数据建立一致的测试条件，不同步整个数据库，也不随 Docker 账号迁移数据。先前共享数据库的方案仅保留为后续集中演示或正式部署选项。详见 [开发与验收方案](docs/multi-computer-deployment.md)。
+## 历史验收与业务说明
 
 B 机首次部署见 [2026-11-21 验收记录](docs/validation/2026-11-21-B-dce3fcb.md)，环境工具与考试收尾的复验已通过。账户阶段已实施 ASP.NET Core 身份组件、持久会话、本地邮件验证和 Unity 账户界面。填空题、程序设计题、隔离评测和教师评语并入本阶段。详见 [B 机统一验收任务](docs/tasks/2026-11-30-B-combined-exam-acceptance.md)。
 
@@ -101,11 +104,11 @@ PC 和手机登录页提供「游客练习」，可离线答五道内置单选�
 
 登录学生可从「自主练习 → 练习历史」查询本人逐次作答。迁移 014 启用后开始记录。已加载题目时遇到断网，客户端会先保存作答并在恢复连接后补传。见 [账号练习同步规则](docs/tasks/2026-12-03-guest-practice-and-school-pilot.md#账号练习同步规则)。
 
-UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。Unity 的 `CExam/Build/Windows` 和 `CExam/Build/Android` 菜单对应两套启动场景。A 机已有 Windows 构建证据，以及两套布局连接真实测试 API 的多项 PlayMode 记录。当前验收版本的 B 机回归、Android 构建和真机体验待验证。见 [平台构建记录](docs/validation/2026-11-30-A-ui-prefab-split.md)与[阶段收尾验证](docs/validation/2026-11-30-A-phase-closeout.md)。
+UI 层以 `client/Assets/UI/UiRootPC.prefab` 和 `UiRootMobile.prefab` 组织 2560×1440 与 1080×2160 两套布局。页面与确认框可以从 `Assets/UI/PC` 或 `Assets/UI/Mobile` 直接打开。Unity 的 `CExam/Build/Windows` 和 `CExam/Build/Android` 菜单对应两套启动场景。A 机已有 Windows 构建证据，以及两套布局连接真实测试 API 的多项 PlayMode 记录。Android 已构建，真机体验待验证。见 [平台构建记录](docs/validation/2026-11-30-A-ui-prefab-split.md)与[阶段收尾验证](docs/validation/2026-11-30-A-phase-closeout.md)。
 
 教师在已发布考试中可批改已交卷的单选题。考试结束后，教师确认开放，学生可从成绩页查看自己的答卷与失分明细。见 [批改与回看验收](docs/validation/2026-11-25-grading-review.md)。
 
-考试使用发布时保存的题面、标准答案和分值。客户端截止前可补传待同步草稿，手动交卷等待保存确认；到期后查询服务端自动交卷结果。B 机验收任务见 [考试收尾验收](docs/tasks/2026-11-25-B-exam-offline-closeout.md)。
+考试使用发布时保存的题面、标准答案和分值。客户端截止前可补传待同步草稿，手动交卷等待保存确认；到期后查询服务端自动交卷结果。历史验收任务见 [考试收尾验收](docs/tasks/2026-11-25-B-exam-offline-closeout.md)。
 
 API 启动后可执行 `powershell -ExecutionPolicy Bypass -File tools/test-business-boundaries.ps1`，脚本登录本地演示教师并创建临时学生和班级，验证时间、班级、角色边界和试卷历史一致性。使用预先创建的第二位测试教师时，可在 Windows PowerShell 执行 `.\tools\test-business-boundaries.ps1 -OtherTeacher (Get-Credential)` 补测跨教师班级权限。脚本不会删除数据库卷；测试数据需按本地演示数据清理策略处理。
 

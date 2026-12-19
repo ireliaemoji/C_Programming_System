@@ -2,6 +2,7 @@ param([string]$BaseUrl = 'http://127.0.0.1:5000')
 
 # Run on an isolated fixture database with the demo teacher and Docker judge enabled.
 $ErrorActionPreference = 'Stop'
+if (([uri]$BaseUrl).Host -ne '127.0.0.1') { throw 'Use an isolated loopback fixture API.' }
 $suffix = [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
 
 function Call($method, $path, $token, $body = $null, $expected = 200) {
@@ -54,8 +55,20 @@ if ($pack.packId -ne 'public-single-choice' -or $pack.schemaVersion -ne 2 -or $p
     $pack.contentHash -ne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -or
     $pack.version -ne $legacy.version -or $items.Count -ne $legacy.items.Count -or
     ($items | Where-Object { $_.id -in @($blank, $program) })) { throw 'Pack contract differs.' }
-if (!(Call POST "/api/practice-catalog/$blank/text-answer" $student @{ answer = ' 42 ' }).isCorrect -or
-    (Call POST "/api/practice-catalog/$blank/text-answer" $student @{ answer = '41' }).isCorrect) { throw 'Blank scoring differs.' }
+# Replay the persisted submission after a lost response and a fresh login.
+$blankPath = "/api/practice-catalog/$blank/text-answer"
+$pending = @{ answer = ' 42 '; submissionId = [guid]::NewGuid().ToString('D') }
+$null = Call POST $blankPath $student $pending
+$student = (Call POST /api/auth/login $null $credentials).token
+1..2 | ForEach-Object {
+    if (!(Call POST $blankPath $student $pending).isCorrect) { throw 'Blank retry lost its receipt.' }
+}
+$null = Call POST $blankPath $student @{ answer = '41'; submissionId = $pending.submissionId } 409
+$history = Call GET /api/practice-history $student
+if ($history.items.Count -ne 1 -or $history.items[0].questionId -ne $blank) {
+    throw 'Blank retry must leave exactly one history entry.'
+}
+if ((Call POST $blankPath $student @{ answer = '41' }).isCorrect) { throw 'Blank scoring differs.' }
 $code = "#include <stdio.h>`nint main(void) { puts(`"42`"); return 0; }"
 $practiceResult = Call POST "/api/practice-catalog/$program/text-answer" $student @{ answer = $code }
 if (!$practiceResult.isCorrect -or $practiceResult.testResults.Count -ne 1) { throw 'Program practice failed.' }

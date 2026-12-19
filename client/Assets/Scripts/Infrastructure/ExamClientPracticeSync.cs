@@ -22,6 +22,8 @@ public sealed partial class ExamClientDemo
 
     private void OpenPracticeSync(long userId)
     {
+        // A new login owns only its persisted queue, even without a preceding logout.
+        ResetPracticeSync();
         if (role != "Student" || userId <= 0) return;
         using var hash = SHA256.Create();
         var scope = Encoding.UTF8.GetBytes(baseUrl.TrimEnd('/') + "\n" + userId.ToString(CultureInfo.InvariantCulture));
@@ -107,7 +109,9 @@ public sealed partial class ExamClientDemo
             try { answer = JsonUtility.FromJson<PracticeAnswer>(json); }
             catch (ArgumentException) { }
         }, code => status = code, showError: false, timeout: isText ? 240 : 5);
-        if (session != token || sessionEnding) yield break;
+        // Reopening a queue replaces its entries while an earlier request may still finish.
+        if (session != token || sessionEnding || pendingPractice.Count == 0 ||
+            !ReferenceEquals(pendingPractice[0], head)) yield break;
 
         var accepted = !isText
             ? answer?.questionId == head.questionId && answer.correctOption is >= 1 and <= 4
