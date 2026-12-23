@@ -259,7 +259,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 170ce7d0148041babd0dede5c988c475, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  baseUrl: http://localhost:5000
 --- !u!114 &900000004
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -272,7 +271,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2a1eb2cdbd3b4db1b5a7cc0f4b54c213, type: 3}
   m_Name:
   m_EditorClassIdentifier:
-  baseUrl: http://localhost:5000
   uiRoot: {fileID: 161038649219324317}
   alternateExamLayout: {fileID: 6353873496880283185, guid: 8f884d406b89f114fbe4c0b676397eff, type: 3}
 --- !u!114 &161038649219324317 stripped

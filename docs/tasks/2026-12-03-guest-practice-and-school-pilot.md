@@ -8,6 +8,8 @@ PC 和手机登录页新增「游客练习」。客户端内置五道 C 语言�
 
 ## 正式验证码邮件
 
+2026-12-19 起试点须显式设置 Deployment__Mode=Pilot，详见[正式启动流程](pilot-roadmap.md)。
+
 - 本地仍使用 `tools/start-local.ps1` 和 `.local/mail-outbox`。学校试点通过服务端环境变量 `Accounts__Resend__ApiKey` 与 `Accounts__Resend__From` 配置 Resend 已验证的发信域名。试点进程使用独立启动配置，清除 `Accounts__LocalOutbox`。
 - 试点邮箱接口仅在 API 收到 HTTPS 请求时启用。注册要求填写邮箱，现有 60 秒重发间隔、10 分钟有效期和验证码消费规则沿用。提供方失败日志记录 HTTP 状态或异常类型，用户可在重发间隔后再次尝试。试点需实际验证注册、验证码消费、找回密码，以及 QQ、163 和学校邮箱的收件结果。参见 [Resend 发信接口](https://resend.com/docs/api-reference/emails/send-email)。
 

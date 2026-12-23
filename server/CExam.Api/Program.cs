@@ -5,12 +5,14 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using MySqlConnector;
 
+var schoolConsole = args.FirstOrDefault() == "school-console";
+var checkPilot = args is ["--check-pilot"];
 var issueStudentActivation = args.FirstOrDefault() == "issue-student-activation";
 var issueTeacherInvite = args.FirstOrDefault() == "issue-teacher-invite";
 var administerClasses = args.FirstOrDefault() == "class-admin";
 var administerSchools = args.FirstOrDefault() == "school-admin";
 var administerOperations = args.FirstOrDefault() == "operations-admin";
-var builder = WebApplication.CreateBuilder(issueStudentActivation || issueTeacherInvite || administerClasses || administerSchools || administerOperations ? [] : args);
+var builder = WebApplication.CreateBuilder(schoolConsole || checkPilot || issueStudentActivation || issueTeacherInvite || administerClasses || administerSchools || administerOperations ? [] : args);
 var connectionString = builder.Configuration.GetConnectionString("Default") ?? string.Empty;
 builder.Services.AddSingleton(new HealthOptions(
     connectionString));
@@ -22,6 +24,28 @@ if (resendConfigured && !string.IsNullOrWhiteSpace(localAccountOutbox))
     throw new InvalidOperationException("Choose either local account outbox or Resend.");
 if (resendConfigured && (string.IsNullOrWhiteSpace(resendApiKey) || !System.Net.Mail.MailAddress.TryCreate(resendFrom, out _)))
     throw new InvalidOperationException("Resend requires an API key and valid sender address.");
+var mode = builder.Configuration["Deployment:Mode"] ?? "Local";
+if (mode is not ("Local" or "Pilot") || (checkPilot && mode != "Pilot"))
+    throw new InvalidOperationException("Expected Deployment__Mode=Local or Pilot. Preflight requires Pilot.");
+if (mode == "Pilot")
+{
+    if (!resendConfigured || !string.IsNullOrWhiteSpace(localAccountOutbox))
+        throw new InvalidOperationException("Pilot requires Resend and forbids local outbox.");
+    if (builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("Pilot cannot run with Development hosting.");
+    try { await PilotDeployment.ValidateAsync(builder.Configuration, connectionString); }
+    catch (Exception error) when (error is not InvalidOperationException)
+    {
+        Console.Error.WriteLine($"Pilot preflight failed ({error.GetType().Name}). Check certificate and database settings.");
+        Environment.ExitCode = 1;
+        return;
+    }
+    if (checkPilot)
+    {
+        Console.WriteLine("Pilot preflight passed. Certificate trust, mail and schema migration not tested.");
+        return;
+    }
+}
 builder.Services.AddHttpClient<AccountCodeDelivery>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddSingleton<IPasswordHasher<UserRecord>, AccountPasswordHasher>();
 builder.Services.AddDataProtection().SetApplicationName("CExam.Accounts");
@@ -47,9 +71,15 @@ builder.Services.AddAuthentication(AccountAuthentication.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, AccountAuthentication>(AccountAuthentication.SchemeName, _ => { });
 builder.Services.AddAuthorizationBuilder().AddPolicy("Teacher", policy => policy.RequireRole("Teacher"))
     .AddPolicy("Student", policy => policy.RequireRole("Student"));
+builder.Services.AddSingleton(_ => PartitionedRateLimiter.Create<string, string>(key =>
+    RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+        { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) })));
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("login", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("account", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
@@ -72,6 +102,20 @@ builder.Services.AddSingleton(services => new SchoolRoster(connectionString, ser
 builder.Services.AddSingleton(services => new SchoolClassMembership(connectionString, services.GetRequiredService<ExamDatabase>()));
 
 await using var app = builder.Build();
+if (schoolConsole)
+{
+    if (args.Length != 1 || string.IsNullOrWhiteSpace(connectionString))
+    {
+        Console.Error.WriteLine("Usage: configure ConnectionStrings__Default and run school-console");
+        Environment.ExitCode = 1;
+        return;
+    }
+    var selection = SchoolRoster.SelectCommand(new MySqlConnectionStringBuilder(connectionString), mode);
+    if (selection is null) return;
+    args = selection;
+    administerSchools = args[0] == "school-admin";
+    issueTeacherInvite = args[0] == "issue-teacher-invite";
+}
 if (administerOperations)
 {
     Environment.ExitCode = await OperationsAdmin.RunAsync(app.Services.GetRequiredService<ExamGovernance>(),
@@ -142,6 +186,12 @@ if (issueStudentActivation)
     }
     return;
 }
+if (mode == "Pilot")
+    app.Use(async (context, next) =>
+    {
+        if (!context.Request.IsHttps) { context.Response.StatusCode = 400; return; }
+        await next();
+    });
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();

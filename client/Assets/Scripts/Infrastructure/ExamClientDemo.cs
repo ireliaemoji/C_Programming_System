@@ -12,7 +12,7 @@ using UnityEngine.UI;
 
 public sealed partial class ExamClientDemo : MonoBehaviour
 {
-    [SerializeField] private string baseUrl = "http://localhost:5000";
+    private static string baseUrl => ExamEndpoint.Url;
     [SerializeField] private UiRoot uiRoot;
     [SerializeField] private UiRoot alternateExamLayout;
     private readonly ClientSession session = new();

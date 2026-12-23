@@ -5,6 +5,11 @@ using System.IO;
 using UnityEditor;
 using UnityEngine;
 
+internal static partial class ExamEndpoint
+{
+    internal static string TestUrl { set => cached = value; }
+}
+
 public sealed partial class ExamClientDemo
 {
     // Run only in the isolated copy created by test-practice-restart.py.
@@ -17,13 +22,38 @@ public sealed partial class ExamClientDemo
             var go = new GameObject("PracticeRestart");
             go.SetActive(false);
             var client = go.AddComponent<ExamClientDemo>();
-            client.baseUrl = "http://127.0.0.1:" + int.Parse(Env("TEST_PORT"));
+            ExamEndpoint.TestUrl = "http://127.0.0.1:" + int.Parse(Env("TEST_PORT"));
             client.token = Env("TEST_TOKEN");
             client.role = "Student";
             var user = long.Parse(Env("TEST_USER"));
             var id = Env("TEST_SUBMISSION");
             var offline = Env("TEST_PHASE") == "offline";
             client.OpenPracticeSync(user);
+            var cache = client.classPackPath;
+            var expiry = long.Parse(Env("TEST_EXPIRY"));
+            if (offline)
+            {
+                Check(!File.Exists(cache), "unexpected cache");
+                var initial = ParsePracticePack(Env("TEST_PACK"), expectedUser: user);
+                Check(initial != null && initial.expiresAtUnix < expiry, "initial pack");
+                client.activeClassPack = initial;
+                client.practiceOffset = 3;
+                client.ApplyClassPack(Env("TEST_RENEW"), cache, true);
+                Check(client.activeClassPack == initial && initial.expiresAtUnix == expiry &&
+                      client.practiceOffset == 3, "renewal interrupted practice");
+            }
+            else
+            {
+                var saved = File.ReadAllText(cache);
+                Check(ParsePracticePack(saved, expectedUser: user)?.expiresAtUnix == expiry, "restart renewal");
+                Check(ParsePracticePack(Env("TEST_EXPIRED"), expectedUser: user) == null, "expired cache");
+                var other = long.Parse(Env("TEST_OTHER"));
+                client.OpenPracticeSync(other);
+                Check(client.classPackPath != cache && ParsePracticePack(saved, expectedUser: other) == null,
+                      "class pack isolation");
+                client.OpenPracticeSync(user);
+                File.Delete(cache);
+            }
             var path = client.practiceSyncPath;
             Check(path != null, "queue unavailable");
             if (offline)
@@ -71,6 +101,8 @@ public sealed partial class ExamClientDemo
             Check(client.pendingPractice.Count == (offline ? 1 : 0) && File.Exists(path) == offline, "receipt");
             UnityEngine.Object.DestroyImmediate(go);
             Debug.Log("PracticeRestart PASS " + Env("TEST_PHASE"));
+            // Keep the editor loop running while startup services finish their requests.
+            await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(20));
             EditorApplication.delayCall += () => EditorApplication.Exit(0);
         }
         catch (Exception error)

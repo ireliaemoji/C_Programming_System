@@ -11,16 +11,20 @@ public static class AccountEndpoints
     {
         var auth = app.MapGroup("/api/auth");
         var limited = auth.MapGroup("").RequireRateLimiting("account");
-        limited.MapPost("/login", async (LoginRequest request, AccountStore accounts, CancellationToken ct) =>
+        auth.MapPost("/login", async (LoginRequest request, AccountStore accounts, HttpContext context,
+            System.Threading.RateLimiting.PartitionedRateLimiter<string> limiter, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.Username) || request.Username.Trim().Length > 64 ||
                 string.IsNullOrEmpty(request.Password) || request.Password.Length > 1024)
                 return Results.Unauthorized();
 
+            var key = $"{context.Connection.RemoteIpAddress}|{request.Username.Trim().ToUpperInvariant()}";
+            using var lease = limiter.AttemptAcquire(key);
+            if (!lease.IsAcquired) return Results.StatusCode(StatusCodes.Status429TooManyRequests);
             var login = await accounts.LoginAsync(request.Username.Trim(), request.Password, ct);
             if (login.EmailPending) return Results.Conflict(new { message = "请先验证邮箱。" });
             return login.Session is null ? Results.Unauthorized() : Results.Ok(login.Session);
-        });
+        }).RequireRateLimiting("login");
 
         limited.MapPost("/register", async (RegisterRequest request, HttpContext context, AccountCodeDelivery delivery, AccountStore accounts, CancellationToken ct) =>
         {
@@ -29,6 +33,9 @@ public static class AccountEndpoints
             if (string.IsNullOrWhiteSpace(username) || username.Length > 64 || !ValidPassword(request.Password))
                 return Results.BadRequest(new { message = "用户名不能为空且密码须为 8 至 1024 位。" });
 
+            if (context.RequestServices.GetRequiredService<IConfiguration>()["Deployment:Mode"] == "Pilot"
+                && PilotDeployment.IsReserved(username))
+                return Results.BadRequest(new { message = "该用户名为系统保留名称。" });
             var email = NormalizeEmail(request.Email);
             if ((request.Email is not null || delivery.RequiresEmail) && email is null)
                 return Results.BadRequest(new { message = "请输入有效邮箱。" });

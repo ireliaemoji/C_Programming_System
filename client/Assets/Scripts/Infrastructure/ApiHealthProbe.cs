@@ -4,7 +4,7 @@ using UnityEngine.Networking;
 
 public sealed class ApiHealthProbe : MonoBehaviour
 {
-    [SerializeField] private string baseUrl = "http://localhost:5000";
+    private static string baseUrl => ExamEndpoint.Url;
     private string status = "Checking API...";
 
     private void Start() => StartCoroutine(CheckHealth());

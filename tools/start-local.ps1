@@ -6,6 +6,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$Stop -and (($env:Deployment__Mode -and $env:Deployment__Mode -cne 'Local') -or
+    $env:Accounts__Resend__ApiKey -or $env:Accounts__Resend__From -or $env:Kestrel__Endpoints__Https__Url)) {
+    throw 'Pilot configuration detected. Use a separate local shell.'
+}
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $envFile = Join-Path $projectRoot '.env'
 $stateDirectory = Join-Path $projectRoot '.local'
@@ -146,6 +150,7 @@ if ($LASTEXITCODE -ne 0) {
 New-Item -ItemType Directory -Force $stateDirectory | Out-Null
 $env:ConnectionStrings__Default = "Server=127.0.0.1;Port=$mysqlHostPort;Database=c_exam;User=exam_app;Password=$($values.MYSQL_PASSWORD);"
 $env:ASPNETCORE_URLS = "http://127.0.0.1:$ApiPort"
+$env:Deployment__Mode = 'Local'
 $env:Accounts__LocalOutbox = Join-Path $stateDirectory 'mail-outbox'
 $env:Judge__Enabled = 'true'
 $apiProcess = Start-Process -FilePath 'dotnet' -WorkingDirectory $projectRoot -ArgumentList @('run', '--project', 'server/CExam.Api', '--no-launch-profile') -RedirectStandardOutput $apiLog -RedirectStandardError $apiErrorLog -PassThru -WindowStyle Hidden

@@ -72,6 +72,9 @@ if (!$grade.isInvalid -or $grade.invalidPublicNote -ne 'Contact the teacher' -or
     $report.attendanceRate -ne 100 -or !$report.attendanceFinal -or $report.invalidCount -ne 1 -or $report.validSubmittedCount -ne 0) {
     throw 'Public reason, privacy or frozen attendance failed.'
 }
+$exportPath = "/api/teacher/exams/$exam/grade-report.csv"
+$noticePath = '/api/grade-export-notices'
+$null = Request POST $exportPath $teacher @{recipients=@()}
 $correction = Request POST "/api/teacher/exams/$exam/attempts/$attempt/correction" $teacher @{reason='Adjust and restore';score=0;isInvalid=$false}
 $null = Request POST "/api/exam-result-reviews/$($correction.id)" $outsider @{approve=$true} 404
 $null = Request POST "/api/exam-result-reviews/$($correction.id)" $teacher @{approve=$true} 404
@@ -79,7 +82,25 @@ $null = Request POST "/api/exam-result-reviews/$($correction.id)" $reviewer @{} 
 $queue = Request GET /api/exam-result-reviews $reviewer
 $reviewItem = $queue.Where({$_.id -eq $correction.id})[0]
 if (!$reviewItem.canReview -or $reviewItem.studentUsername -ne 'student' -or $reviewItem.attemptId -ne $attempt) { throw 'Review target absent.' }
+if ((Request GET $noticePath $teacher).Where({$_.examId -eq $exam}).Count) {
+    throw 'Unapproved correction triggered an export notice.'
+}
 $null = Request POST "/api/exam-result-reviews/$($correction.id)" $reviewer @{approve=$true}
+$notices = (Request GET $noticePath $teacher).Where({$_.examId -eq $exam})
+if ($notices.Count -ne 1 -or $notices[0].action -ne 'Replace' -or $notices[0].read -or
+    $notices[0].fileName -notlike '*.csv') { throw 'Missing or invalid CSV replacement notice.' }
+$noticeId = $notices[0].id
+$readPath = "$noticePath/$noticeId/read"
+if ((Request GET $noticePath $outsider).Where({$_.id -eq $noticeId}).Count) {
+    throw 'Export notice visible to unrelated account.'
+}
+$null = Request PUT $readPath $outsider $null 404
+$null = Request PUT $readPath $teacher $null 204
+$null = Request PUT $readPath $teacher $null 204
+if ((Request GET $noticePath $teacher).Where({$_.id -eq $noticeId -and $_.read}).Count -ne 1) {
+    throw 'Export notice read state did not persist.'
+}
+'PASS CSV replacement after approval, recipient isolation and repeated read'
 $grades = Request GET /api/grades $student
 $grade = $grades.Where({$_.attemptId -eq $attempt})[0]
 $csv = Request GET "/api/teacher/exams/$exam/grade-report.csv" $teacher

@@ -1,5 +1,5 @@
 """Run from repository root with an isolated Unity project copy and a built API."""
-import json, os, secrets, shutil, socket, subprocess as sp, sys, time, uuid
+import base64, hashlib, json, os, secrets, shutil, socket, subprocess as sp, sys, time, uuid
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler
 
@@ -75,6 +75,14 @@ try:
              visibility='PublicPractice',definition=dict(acceptedAnswers=['42'])),teacher)['id']
     args = dict(TEST_PORT=port,TEST_USER=str(a['userId']),TEST_OTHER=str(b['userId']),
                 TEST_TOKEN=a['token'],TEST_SUBMISSION=str(uuid.uuid4()),TEST_QUESTION=str(q))
+    def pack(expiry):
+        item = dict(id=1,stem="Sample",optionA="A",optionB="B",optionC="C",optionD="D",correctOption=1)
+        raw = json.dumps(dict(userId=a['userId'],classId=1,expiresAtUnix=expiry,items=[item])).encode()
+        return json.dumps(dict(schemaVersion=3,packId="class-1",version="A"*64,sizeBytes=len(raw),
+                               contentHash=hashlib.sha256(raw).hexdigest().upper(),payload=base64.b64encode(raw).decode()))
+    now = int(time.time())
+    args.update(TEST_EXPIRY=str(now+604800),TEST_PACK=pack(now+3600),
+                TEST_RENEW=pack(now+604800),TEST_EXPIRED=pack(now-1))
     api.terminate()
     api.wait()
     for phase in ['offline','online']:

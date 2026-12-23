@@ -6,7 +6,15 @@
 
 ## 当前状态
 
-唯一开发目录为 `D:/UnityProject/c_program_system`，分支 `codex/local-development`，起点 `6aa2a34`。 见[工作区](docs/development-workspace.md)和[下一轮任务](docs/tasks/next-implementation.md)。后端构建通过，Docker、隔离库迁移及 API 回归已通过，临时服务已停止。练习队列跨进程回归步骤见[本机复验](docs/validation/2026-12-19-local-6aa2a34.md)。
+2026-12-23 [学校发布、复核保留和班级题包在线授权回归](docs/validation/2026-12-23-local-53159b8.md)通过。[Unity 续期、缓存重启和模拟邮件失败重发](docs/validation/2026-12-23-local-53159b8.md)专项通过。LOCAL-12 两个 Unity 场景与学校业务综合回归通过，第二阶段本机清单完成，真实收件待授权。[本机复跑步骤](docs/tasks/pilot-roadmap.md)。
+
+2026-12-20 新增服务器本机学校管理菜单 `dotnet CExam.Api.dll school-console`，支持开校、教师邀请、名单授权和撤权。见[操作说明](docs/tasks/pilot-roadmap.md)及[本机复验](docs/validation/2026-12-20-local-53159b8.md)。
+
+[正式五阶段方案与启动说明](docs/tasks/pilot-roadmap.md) · 部署基础已实施，默认仍为本地模式。试点入口 tools/start-pilot.ps1 支持 -CheckOnly。
+
+[功能、异常边界与学校试点接入](docs/capabilities-and-pilot.md)
+
+唯一开发目录为 `D:/UnityProject/c_program_system`，分支 `codex/local-development`，起点 `6aa2a34`。 见[工作区](docs/development-workspace.md)和[下一轮任务](docs/tasks/next-implementation.md)。后端构建通过，Docker、隔离库迁移及 API 回归已通过，临时服务已停止。[成绩重判、更正通知和 8 人同步交卷复验](docs/validation/2026-12-19-local-53159b8.md)通过。练习队列跨进程回归步骤见[本机复验](docs/validation/2026-12-19-local-6aa2a34.md)。
 
 ### 历史交付（原异机验收安排已取消）
 

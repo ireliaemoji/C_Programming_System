@@ -184,12 +184,44 @@ internal sealed class SchoolRoster(string connectionString, ExamDatabase databas
         return rows;
     }
 
+    internal static string[]? SelectCommand(MySqlConnectionStringBuilder db, string mode)
+    {
+        Console.WriteLine($"学校管理 · {mode} · {db.Server}:{db.Port}/{db.Database}");
+        Console.WriteLine("1 开通学校    2 签发教师邀请码    3 授予名单权限    4 收回名单权限    0 退出");
+        var option = Console.ReadLine()?.Trim();
+        if (option is not ("1" or "2" or "3" or "4")) return null;
+        Console.WriteLine("学校名称");
+        var school = Console.ReadLine()?.Trim();
+        if (school is not { Length: >= 1 and <= 120 }) return null;
+        var account = "";
+        if (option != "1")
+        {
+            Console.WriteLine("教师账号");
+            account = Console.ReadLine()?.Trim();
+            if (account is not { Length: >= 1 and <= 64 }) return null;
+        }
+        var action = option switch
+        {
+            "1" => "开通学校", "2" => "签发邀请码（替换未兑换的旧码，请私下交付）",
+            "3" => "授予名单管理权限", _ => "收回名单管理权限（保留教师身份）"
+        };
+        Console.WriteLine($"{action} · {school} · {account}。输入 YES 确认，其他输入取消。");
+        if (Console.ReadLine() != "YES") return null;
+        return option switch
+        {
+            "1" => ["school-admin", "open", school],
+            "2" => ["issue-teacher-invite", school, account],
+            "3" => ["school-admin", "grant-roster", school, account],
+            _ => ["school-admin", "revoke-roster", school, account]
+        };
+    }
+
     internal async Task<int> AdminAsync(string[] args, CancellationToken ct)
     {
         try
         {
             if (args is not [_, var name, ..] || name.Trim().Length is < 1 or > 120)
-                throw new ArgumentException("school-admin open <学校> | grant-roster <学校> <账号> | review <学校> <学号> <核对结果> | revoke <学校> <学号> <误绑账号> <原因> [--apply]");
+                throw new ArgumentException("school-admin open <学校> | grant-roster <学校> <账号> | revoke-roster <学校> <账号> | review <学校> <学号> <核对结果> | revoke <学校> <学号> <误绑账号> <原因> [--apply]");
             name = name.Trim();
             await database.EnsureReadyAsync(ct);
             await using var connection = new MySqlConnection(connectionString);
@@ -201,14 +233,14 @@ internal sealed class SchoolRoster(string connectionString, ExamDatabase databas
                     """, ("@name", name));
                 await open.ExecuteNonQueryAsync(ct);
             }
-            else if (args is ["grant-roster", _, var username] && username.Trim().Length is >= 1 and <= 64)
+            else if (args is ["grant-roster" or "revoke-roster", _, var username] && username.Trim().Length is >= 1 and <= 64)
             {
                 await using var enable = Command(connection, null, """
                     UPDATE teacher_school_grants g JOIN schools s ON s.id=g.school_id
                     JOIN app_users u ON u.id=g.user_id
-                    SET g.can_manage_roster=TRUE
+                    SET g.can_manage_roster=@enabled
                     WHERE s.name=@name AND u.username=@username AND g.redeemed_at IS NOT NULL AND u.role='Teacher'
-                    """, ("@name", name), ("@username", username.Trim()));
+                    """, ("@name", name), ("@username", username.Trim()), ("@enabled", args[0] == "grant-roster"));
                 if (await enable.ExecuteNonQueryAsync(ct) != 1)
                     throw new ArgumentException("未找到该学校下已兑换授权的教师账号。");
             }

@@ -1,5 +1,25 @@
 # 实施日志
 
+## 2026-12-21 LOCAL-10
+
+静态核对发布、留存和班级题包代码，细化[第二阶段建议验收顺序](tasks/next-implementation.md)。仅更新交接文档，未执行运行验收。
+
+## 2026-12-20 LOCAL-09
+
+新增服务器本机学校管理菜单、名单权限收回、导出通知与留存回归。调整 Unity 测试退出时序。见[验收记录](validation/2026-12-20-local-53159b8.md)。
+
+## 2026-12-19 LOCAL-08
+
+统一 Unity 服务地址和构建检查，增加 Local/Pilot 启动保护、只读预检、环境模板与隔离测试，拆分登录限流。详见[正式方案](tasks/pilot-roadmap.md)与[本机记录](validation/2026-12-19-local-53159b8.md)。
+
+## 2026-12-19 LOCAL-07
+
+核对账号、评测、Unity 场景配置及已有验收，补充功能和资源接入说明。仅文档审查，未部署。 [试点说明](capabilities-and-pilot.md)
+
+## 2026-12-19 LOCAL-06
+
+按用户授权推送 53159b8 至 origin/codex/local-development，ls-remote 一致。之后扩展治理脚本、新增并发交卷脚本，均在临时库通过。 [验证记录](validation/2026-12-19-local-53159b8.md)
+
 ## 2026-12-19 LOCAL-05
 
 修复练习队列重复初始化，旧回执仅能处理原队首。新增 Unity 双进程回归工具。 [队列复验](validation/2026-12-19-local-6aa2a34.md)
@@ -487,3 +507,21 @@ MySQL 在本机 3307 通过认证查询。原 API 缺少评测健康接口，已
 2026-12-08 在阶段任务书记录删号后成绩保留、历史 CSV 处置和布局扩展的建议，待校方及项目确认。
 
 2026-12-08 完成 `5aa0309` A 机同版 Windows 与 Android 出包、隔离 API 和旧库升级回归，并补充 [历史成绩 CSV 处置台账](tasks/pilot-csv-disposition.md)。见 [同版验收记录](validation/2026-12-08-A-5aa0309-package.md)。
+
+## 2026-12-23 LOCAL-10
+
+扩展 tools/test-grade-notices.py，覆盖班级题包七天续期与在线撤权、正常建班发布、跨校拒绝、待复核暂停清理和恢复。构建和隔离回归通过，见[验收](validation/2026-12-23-local-53159b8.md)。
+
+
+## 2026-12-23 LOCAL-11
+
+修复客户端同版本续期，补充双进程缓存断言。test-pilot-deployment.py 在临时 API 副本中注入 TestMail.cs，模拟拒收和超时并验证重发与找回。见[同日续验](validation/2026-12-23-local-53159b8.md)。
+
+
+## 2026-12-23 LOCAL-12
+
+更新 ExamClientPractice.cs 的按钮状态恢复。新增 tools/SchoolSceneCheck.cs，在 tools/test-grade-notices.py 中用可选隔离项目串联 SampleScene 和 MobileScene。补充[复跑操作](tasks/pilot-roadmap.md)和[同日验收](validation/2026-12-23-local-53159b8.md)。两个场景和模拟邮件复跑通过。
+
+## 2026-12-23 LOCAL-13
+
+按文件和段落分离学校试点交付与论文、历史材料，统一使用 LOCAL-WIN 标识。详见[本机验收](validation/2026-12-23-local-53159b8.md)。

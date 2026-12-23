@@ -566,6 +566,29 @@ public sealed partial class ExamClientDemo
         StartCoroutine(DownloadClassPack(validateOnly: true));
     }
 
+    private void ApplyClassPack(string json, string path, bool validateOnly)
+    {
+        var pack = ParsePracticePack(json, expectedUser: practiceAccountId);
+        if (pack?.items == null || pack.items.Length == 0) return;
+        if (validateOnly && activeClassPack == null) return;
+        var renewing = validateOnly && activeClassPack.version == pack.version;
+        if (renewing && pack.expiresAtUnix <= activeClassPack.expiresAtUnix) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path + ".tmp", json);
+            if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
+            else File.Move(path + ".tmp", path);
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+        {
+            SetStatus("班级题包未能保存。");
+            return;
+        }
+        if (renewing) activeClassPack.expiresAtUnix = pack.expiresAtUnix;
+        else StartClassPack(pack);
+    }
+
     private IEnumerator DownloadClassPack(bool validateOnly = false)
     {
         if (downloadingPracticePack || practiceAccountId <= 0 || classPackPath == null) yield break;
@@ -576,22 +599,7 @@ public sealed partial class ExamClientDemo
         yield return Send("/api/practice-catalog/class-pack", null, "GET", token, json =>
         {
             if (generation != practiceGeneration) return;
-            var pack = ParsePracticePack(json, expectedUser: practiceAccountId);
-            if (pack?.items == null || pack.items.Length == 0) return;
-            if (validateOnly && (activeClassPack == null || activeClassPack.version == pack.version)) return;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path + ".tmp", json);
-                if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
-                else File.Move(path + ".tmp", path);
-            }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            {
-                SetStatus("班级题包未能保存。");
-                return;
-            }
-            StartClassPack(pack);
+            ApplyClassPack(json, path, validateOnly);
         }, code =>
         {
             if (generation != practiceGeneration || code == 401) return;
@@ -604,12 +612,22 @@ public sealed partial class ExamClientDemo
                     Debug.LogWarning("无法删除班级题包缓存。");
                 }
                 activeClassPack = null;
+                practiceGroup = Array.Empty<PracticeItem>();
+                practicePool = Array.Empty<PracticeQuestion>();
                 ShowPracticeUnavailable("当前账号没有可下载的班级题包。");
                 return;
             }
             if (!validateOnly) SetStatus("班级题包授权检查失败，请重试。");
         }, showError: false);
         downloadingPracticePack = false;
+        if (currentPage == UiPage.Practice)
+            UpdatePracticeDownloadButton();
+    }
+
+    private void UpdatePracticeDownloadButton()
+    {
+        downloadPracticePack.interactable = !downloadingPracticePack &&
+            practicePhase is not (PracticePhase.Loading or PracticePhase.Checking);
     }
 
     private IEnumerator DownloadPracticePack()
@@ -721,7 +739,7 @@ public sealed partial class ExamClientDemo
         var view = uiRoot.View.practice;
         downloadPracticePack.gameObject.SetActive(true);
         downloadPracticePack.GetComponentInChildren<Text>().text = guestPractice ? "下载题包" : "练习历史";
-        downloadPracticePack.interactable = !downloadingPracticePack && practicePhase is not (PracticePhase.Loading or PracticePhase.Checking);
+        UpdatePracticeDownloadButton();
         view.home.GetComponentInChildren<UnityEngine.UI.Text>().text = guestPractice ? "返回登录" : "返回首页";
         var finished = practicePhase == PracticePhase.Finished;
         var book = practicePhase == PracticePhase.ReviewBook;
