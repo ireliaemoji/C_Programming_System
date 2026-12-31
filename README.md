@@ -6,6 +6,8 @@
 
 ## 当前状态
 
+2026-12-31 第三阶段[100 人混合考试及故障演练](docs/validation/2026-12-31-local-84fdc95-recovery.md)本机通过。评测并发 1、2 的清空时间分别为 201.78、110.86 秒，默认仍为 1。[30 人及 60 人复跑通过](docs/validation/2026-12-31-local-84fdc95.md)，60 人首次核分异常的原因仍待查。
+
 2026-12-23 [学校发布、复核保留和班级题包在线授权回归](docs/validation/2026-12-23-local-53159b8.md)通过。[Unity 续期、缓存重启和模拟邮件失败重发](docs/validation/2026-12-23-local-53159b8.md)专项通过。LOCAL-12 两个 Unity 场景与学校业务综合回归通过，第二阶段本机清单完成，真实收件待授权。[本机复跑步骤](docs/tasks/pilot-roadmap.md)。
 
 2026-12-20 新增服务器本机学校管理菜单 `dotnet CExam.Api.dll school-console`，支持开校、教师邀请、名单授权和撤权。见[操作说明](docs/tasks/pilot-roadmap.md)及[本机复验](docs/validation/2026-12-20-local-53159b8.md)。

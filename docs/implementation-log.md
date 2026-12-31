@@ -525,3 +525,23 @@ MySQL 在本机 3307 通过认证查询。原 API 缺少评测健康接口，已
 ## 2026-12-23 LOCAL-13
 
 按文件和段落分离学校试点交付与论文、历史材料，统一使用 LOCAL-WIN 标识。详见[本机验收](validation/2026-12-23-local-53159b8.md)。
+
+## 2026-12-30 LOCAL-14
+
+LAPTOP-H681KV2I，codex/local-development，84fdc95。对照五阶段方案、LOCAL-06 至 LOCAL-13 相关验收记录，抽查并发脚本、登录限流和评测任务恢复逻辑。同步 README、[交接任务](tasks/next-implementation.md)、决定及[测试风险](issues-and-solutions.md#local-14)。仅文档审查，未改业务代码，未执行压测、故障演练或新验收。
+
+## 2026-12-30 LOCAL-15
+
+基于 84fdc95 新增 [30 人混合考试脚本](../tools/test-mixed-exam.py)，保留原 8 人回归。包含隔离建库、同步请求、双版本校验、计分核对和延迟统计。启动 Docker Desktop 未能恢复引擎，改用独立本机 MySQL 完成两场局部检查。Release 构建通过，完整自动评测受阻。更新 README、能力说明、任务书、决定及问题记录。见[本机验收](validation/2026-12-30-local-84fdc95.md)和[复跑步骤](tasks/pilot-roadmap.md#第三阶段复跑)。
+
+## 2026-12-30 LOCAL-16
+
+84fdc95 本机复验。启动 Docker 未恢复引擎，管理员启用虚拟机平台已返回 3010 等待重启。Release 构建和两场 30 人局部回归通过，未改代码。见[复验记录](validation/2026-12-30-local-84fdc95.md#local-16-重启后复验)。
+
+## 2026-12-31 LOCAL-17
+
+84fdc95。重启后启动 Docker Desktop，构建 Release，执行 30、60 人自动评测。60 人首次核分异常后增强 tools/test-mixed-exam.py 诊断，未修改服务端，复跑通过。更新 README、试点能力说明和任务书，见[验收数据](validation/2026-12-31-local-84fdc95.md)及[未决问题](issues-and-solutions.md#local-17)。
+
+## 2026-12-31 LOCAL-18
+
+审查评测超时、发布拦截、重判审计和领取租期，扩展 tools/test-mixed-exam.py 的 --recovery、--parallelism、队列进度和进程管理。新增[现场处置与演练](tasks/pilot-roadmap.md#故障演练和现场处置)，更新 README、任务书和试点能力说明。Release 构建、100 人单并发和双并发、隔离故障演练和原有局部模式回归通过，见[验收](validation/2026-12-31-local-84fdc95-recovery.md)。未改业务源码和运行配置，原 60 人首次失败原因待查。

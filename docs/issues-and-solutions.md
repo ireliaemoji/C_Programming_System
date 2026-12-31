@@ -487,3 +487,34 @@ ExamClientPractice.cs 在后台刷新时仅比较内容版本。服务端版本�
 ## 2026-12-23 LOCAL-13
 
 交付审查发现 README 和项目日志混有无关资料改动。仅暂存项目段落，保留其余工作区内容，避免引入本地附件和失效链接。
+
+## LOCAL-14
+
+2026-12-30 静态审查，以下为测试设计风险，未观察到实际故障。
+
+- tools/test-concurrent-exam.py 逐人注册再登录，仅交卷设置同步点。server/CExam.Api/Program.cs 中同 IP 注册等接口共用每分钟 30 次额度。直接扩为 60 或 100 人可能在准备期收到 429。建议提前准备账号，单独统计考试流量。
+- Features/Judging/ProgramJudgeStore.cs 的领取租期为 10 分钟。ProgramJudgeWorker.cs 正常停机尝试释放任务，进程异常退出可能等到租期届满才重新领取。复验应分别记录两种停机后的恢复时间及最终计分，不能只查健康接口。
+
+## LOCAL-15
+
+2026-12-30，84fdc95。启动 Docker Desktop 后引擎不可用。日志显示 Virtual Machine Platform not enabled，Win32_OptionalFeature 的 VirtualMachinePlatform InstallState=2，固件虚拟化已启用，HypervisorPresent=False，WSL 报 HCS_E_SERVICE_NOT_AVAILABLE。功能何时、为何被禁用待查。需管理员恢复虚拟机平台，按系统要求重启并确认 docker version 有 Server 输出，之后复跑完整模式。当前[部分通过](validation/2026-12-30-local-84fdc95.md)。
+
+初版为每个回环请求创建 urllib opener，保存 P95 约 6 秒。切换为直接 HTTPConnection 后两轮均低于 100 毫秒。原数据包含客户端开销，未据此判断服务端瓶颈。
+
+## LOCAL-16
+
+2026-12-30，84fdc95。DISM 日志显示 09:57:01 收到启用请求，CBS 在 09:57:18 收到关机通知，未见成功完成记录。操作可能被关机打断，原因尚未确定。重启后 VirtualMachinePlatform InstallState=2，HypervisorPresent=False，Docker 仍报无虚拟化。
+
+经用户授权，以管理员运行 dism.exe /Online /Enable-Feature /FeatureName:VirtualMachinePlatform /All /NoRestart，退出码 3010，InstallState=1。10:11:32 Windows Setup 明确要求重启。用户保存工作并重启后，核对 HypervisorPresent、Docker Server 和镜像，按[第三阶段复跑](tasks/pilot-roadmap.md#第三阶段复跑)验证完整模式。
+
+## LOCAL-17
+
+2026-12-31，84fdc95。重启后 HypervisorPresent=True，Docker Desktop 启动后能执行 GCC，LOCAL-15 环境阻塞解除。
+
+60 人首轮自动评测清空后，教师端第 27 份合成答卷（索引 26）题号 6 触发 Score mismatch。该断言同时检查分值和待处理标志，首版未输出两者，临时库已正常释放。Docker 代理日志在本机 09:21:41.327 请求启动评测容器，至 09:22:01.184 发出强制清理请求前未见启动响应。相邻评测容器创建请求间隔约 24 秒。DockerProgramJudge.cs 的容器调用超时为 20 秒，清理调用上限 4 秒。推测该次超时导致 SystemError，缺乏与答卷直接关联的证据，容器启动停滞原因待查。
+
+保持判分和发布条件，增强 tools/test-mixed-exam.py 的状态计数、失败分值、待处理标志及用例结果诊断。若再次出现，核对失败状态与 Docker 时间线，确认系统错误时验证发布前教师重判及审计记录。见[复验](validation/2026-12-31-local-84fdc95.md)。
+
+## LOCAL-18
+
+2026-12-31，84fdc95。复查 LOCAL-17 后，用不响应的 Docker 端点验证容器调用超时。SystemError 仍需处理，队列清空不能作为发布条件。教师重判后审计和师生分数核对通过。该结果不能证明上轮故障由同一原因引发。重启后已领取任务在租期内仍会等待，本轮仅在临时库加速验证到期重领，现场不得手改租期。详见[故障记录](validation/2026-12-31-local-84fdc95-recovery.md#完整故障演练)及[处置步骤](tasks/pilot-roadmap.md#故障演练和现场处置)。
